@@ -1,5 +1,11 @@
 # Olist AI Intelligence Assistant
 
+**Current application:** Version 0.6.1 - Validated Multi-Tool RAG Agent
+
+**Retrieval engine:** Version 0.5 - Enhanced Relevance Ranking
+
+**Development status:** Local, read-only learning prototype
+
 ## Project Overview
 
 The Olist AI Intelligence Assistant is a locally hosted AI-powered
@@ -8,8 +14,9 @@ e-commerce delivery performance and seller risk.
 
 The project extends an existing Business Intelligence 2 (BI2)
 academic project by incorporating Python, local Large Language
-Models (LLMs), conversational AI, analytical tool calling and
-controlled multi-step agent workflows.
+Models (LLMs), conversational AI, analytical tool calling,
+Retrieval-Augmented Generation (RAG) and controlled multi-step
+agent workflows.
 
 The objective is to transform verified business data into
 accessible, actionable management insights through natural-language
@@ -37,6 +44,9 @@ verified analytical results and receive management recommendations.
 - Retrieve seller-level analytical information dynamically.
 - Implement conversational memory.
 - Develop controlled AI agent capabilities.
+- Retrieve relevant business definitions and methodology from documentation.
+- Ground responses in structured data and retrieved documentation.
+- Evaluate retrieval behaviour through automated regression tests.
 - Reduce unsupported AI-generated conclusions.
 - Establish a foundation for enterprise AI applications.
 
@@ -59,8 +69,21 @@ The processed dataset is not included in this repository.
 An authorised copy of the BI2 export is required to reproduce
 the current prototype.
 
+The RAG knowledge base also reads two local reference documents:
+
+- `BI2_KPI_Dictionary.csv` - KPI definitions, business rules, calculation methodology, documented baselines and limitations.
+- `README_setup.txt` - setup documentation and recorded analytical limitations.
+
+Neither document is included in this repository. The reference
+folder is read-only from the application's perspective. Its
+documentation reflects the copied project revision and is not
+a live connection to Power BI, KNIME or the original submission.
+
 Data reuse and redistribution remain subject to the applicable
 dataset permissions and university coursework requirements.
+The repository is source code only; obtain appropriate permission
+for any data, documentation or derived outputs used or shared.
+Attribution to Olist is retained.
 
 ## Verified Business Metrics
 
@@ -81,7 +104,9 @@ The current reference dataset contains:
 
 These metrics describe the current historical reference dataset.
 The Python application calculates the metrics from the input file
-rather than hardcoding their values.
+rather than hardcoding their values. These are counts of the
+existing exported risk labels; Python does not independently
+recompute the classifications from raw order records.
 
 ## Business Classification Rules
 
@@ -108,7 +133,8 @@ missing records or poor seller performance.
 | Technology | Purpose |
 |---|---|
 | Python | Application development and data analysis |
-| Python CSV module | Reading structured business data |
+| Python CSV module | Reading structured data and KPI documentation with explicit CSV quoting |
+| Python standard library (math, re, io) | Text normalization, relevance scoring and CSV parsing |
 | Pathlib | Managing local file paths |
 | Requests | Communicating with the local AI API |
 | JSON | Structured data exchange |
@@ -134,47 +160,49 @@ the local API endpoint:
 The current implementation does not require a paid external
 AI API or a cloud-hosted language model.
 
-## System Architecture
+## System Architecture (Version 0.6.1)
 
 ```text
-User Business Question
-          |
-          v
-Python AI Application
-          |
-          v
-Local Ollama API
-          |
-          v
-Qwen Large Language Model
-          |
-          v
-AI Tool Selection
-          |
-          v
-Approved Python Analytical Functions
-          |
-          v
-Copied Olist BI2 Reference Dataset
-          |
-          v
-Verified Analytical Results
-          |
-          v
-AI Interpretation and Business Response
+Business question + recent conversational context
+                       |
+                       v
+              AI tool planning (Qwen / Ollama)
+                       |
+                       v
+         Python evidence requirements and tool allowlist
+                /                              \
+               v                                v
+        get_top_sellers                  search_knowledge
+        Read-only seller CSV             Local KPI dictionary + README
+              |                                |
+              v                                v
+        Ranked seller records            Relevant document passages
+                \                              /
+                 v                            v
+                    Current-turn evidence register
+                 (aggregate metrics + tools + sources)
+                               |
+                               v
+                     Separate AI answer generation
+                               |
+                               v
+                   Evidence-reference validation
+                               |
+                               v
+                     Business answer with citations
 ```
 
-The AI interprets user questions and selects available
-analytical operations.
+The model proposes tool selections, search queries and parameters.
+Python executes only approved functions, validates their arguments
+and applies bounded execution. Evidence requirements use general
+keyword-based rules for selected categories of questions; these are
+routing safeguards rather than hardcoded business answers.
 
-Python executes the approved functions and retrieves
-verified information from the dataset.
-
-The AI then interprets the returned results and generates
-a natural-language response.
-
-This approach separates deterministic business calculations
-from probabilistic AI-generated explanations.
+The answer-generation stage receives the evidence collected for
+the current question. It does not have tool access. This separates
+deterministic data calculations and retrieval from probabilistic
+AI interpretation. The application cannot guarantee that the model
+selects every relevant tool or interprets every retrieved fact correctly.
 
 ## Repository Structure
 
@@ -188,6 +216,10 @@ olist-ai-intelligence-assistant/
 |-- seller_tools.py
 |-- ask_olist_tools.py
 |-- ask_olist_agent.py
+|-- knowledge_retrieval.py
+|-- ask_olist_rag.py
+|-- ask_olist_agent_rag.py
+|-- evaluate_retrieval.py
 |-- requirements.txt
 |-- .gitignore
 |-- README.md
@@ -203,7 +235,11 @@ olist-ai-intelligence-assistant/
 | ask_olist.py | Provides interactive AI question answering and conversational memory |
 | seller_tools.py | Provides validated seller-level analytical functions |
 | ask_olist_tools.py | Implements native single-step AI tool calling |
-| ask_olist_agent.py | Implements a controlled multi-step AI agent loop |
+| ask_olist_agent.py | Implements the earlier controlled multi-step AI agent loop |
+| knowledge_retrieval.py | Loads, validates, chunks and ranks local knowledge passages |
+| ask_olist_rag.py | Implements the standalone evidence-grounded RAG prototype |
+| ask_olist_agent_rag.py | Implements integrated RAG and seller tools with separate planning and answer generation |
+| evaluate_retrieval.py | Runs eight deterministic source-retrieval regression tests |
 | requirements.txt | Records Python dependencies |
 | .gitignore | Excludes unnecessary and sensitive local files from Git tracking |
 | README.md | Documents the project |
@@ -248,7 +284,7 @@ is closed.
 The AI model can dynamically request the execution of
 an approved Python analytical function.
 
-The currently available tool is:
+The original seller analytics tool is:
 
 `get_top_sellers(risk_class, limit)`
 
@@ -269,8 +305,9 @@ not late delivery rate.
 
 ### Multi-step AI Agent
 
-The latest prototype allows the AI to request multiple
-analytical operations for a single business question.
+The earlier Version 0.4 agent demonstrated multiple analytical
+operations for a single business question. Version 0.6.1 extends
+this capability with a second, knowledge-retrieval tool.
 
 The agent can:
 
@@ -285,8 +322,91 @@ The agent can:
 The current agent is deliberately restricted to approved
 read-only analytical functionality.
 
-The agent is limited to four tool executions and five
-model-processing rounds per question.
+The current integrated agent is limited to four distinct tool
+executions and five planning rounds per question. Identical
+repeated tool calls can reuse previously collected evidence.
+Answer generation is separate and allows up to two attempts
+when evidence-reference validation fails.
+
+### Retrieval-Augmented Generation (RAG)
+
+The retrieval engine searches local documentation dynamically:
+
+1. Read approved reference files without modifying them.
+2. Parse the KPI dictionary using explicit CSV quoting settings.
+3. Validate each KPI record and retain its document location.
+4. Represent each valid KPI record as an individual passage.
+5. Split the README into overlapping ten-line chunks with a two-line overlap.
+6. Normalize query terms and compute inverse-document-frequency weights.
+7. Rank passages using body, title, definition and KPI-title phrase matches.
+8. Return relevant passages with source names, record or line locations and relevance scores.
+
+The current knowledge base contains 41 validated KPI records and
+eight README passages, for a total of 49 searchable passages.
+The standalone retrieval engine permits one to five results.
+The integrated `search_knowledge` tool permits one to three.
+This is lexical retrieval; vector embeddings and semantic search
+are not yet implemented.
+
+### Integrated knowledge and analytical tools
+
+| Tool | Purpose | Scope |
+|---|---|---|
+| `get_top_sellers(risk_class, limit)` | Retrieve ranked seller-level records | Approved risk classes; 1-20 results |
+| `search_knowledge(query, limit)` | Retrieve documented definitions, rules and limitations | Approved local documents; 1-3 passages; bounded query length |
+
+The integrated agent can combine both tools for one question,
+for example by retrieving ranked sellers and supporting
+classification methodology. The agent can also answer aggregate
+questions from the metrics calculated by Python.
+
+### Evidence registers and citation checks
+
+- `[DATA]` identifies the calculated aggregate metrics.
+- `[T1]`, `[T2]` and subsequent tool identifiers identify seller-ranking results.
+- `[S1]`, `[S2]` and subsequent source identifiers identify retrieved document passages.
+
+The source register links document citations to filenames and
+record or line locations. The answer validator checks whether
+recognized citation identifiers refer to collected evidence and,
+where applicable, whether required evidence categories are cited.
+The system can retry generation when these checks fail.
+
+Citation validation is structural, not a proof of factual
+accuracy, completeness, semantic relevance or claim-level support.
+Exact values and identifiers should still be checked against the
+underlying records or verified tool output.
+
+### Automated retrieval evaluation
+
+The evaluation script executes an eight-case regression benchmark
+against expected document names and positions in the local knowledge
+base. It does not call the language model and is separate from
+production retrieval. Expected references are test fixtures, not
+hardcoded answers in the application.
+
+| Evaluation measure | Latest observed local result |
+|---|---:|
+| Valid KPI records | 41 of 41 |
+| Skipped KPI records | 0 |
+| Searchable passages | 49 |
+| Retrieval tests passed | 8 of 8 |
+| Retrieval tests failed | 0 |
+| Initial retrieval benchmark success rate | 100% |
+
+The benchmark covers financial KPI retrieval, seller-risk thresholds,
+denominator definitions, README lookup and KPI-title matching.
+A pass means each expected source was present within the test's
+retrieval limit. It does not measure overall AI answer accuracy,
+retrieval precision, or generalisation to unseen questions.
+
+Local manual end-to-end testing also demonstrated a seller-group
+comparison requiring multiple tools, documented classification
+thresholds, extraction of an exact documented numerical baseline
+and abstention on an unsupported financial question. An earlier
+response omitted a requested figure despite correct retrieval, and
+other responses contained unsupported interpretations or required
+citation retries. These are recognised limitations.
 
 ## Example Business Questions
 
@@ -297,11 +417,17 @@ model-processing rounds per question.
 - Retrieve the top three moderate-risk sellers by eligible order count.
 - Identify two insufficient-data sellers with the highest eligible order counts.
 - Compare the top three high-risk sellers with the top three moderate-risk sellers.
+- Explain the denominator used for the high-risk share of all sellers and cite the documentation.
+- Compare ranked seller groups and explain their documented classification thresholds.
+- Retrieve a documented KPI baseline and explain its analytical limitations.
+- Which parts of the reference documentation support a particular business interpretation?
 
 The questions are not individually hardcoded.
 
 The AI interprets natural-language requests and selects
 appropriate analytical parameters based on the available tools.
+Selected question categories trigger evidence requirements through
+general keyword-based routing rules.
 
 ## Installation and Setup
 
@@ -313,6 +439,7 @@ appropriate analytical parameters based on the available tools.
 - Ollama
 - The required Qwen model
 - An authorised copy of the processed BI2 seller performance dataset
+- Authorised local copies of the KPI dictionary and README documentation for RAG
 
 ### Expected Local Folder Structure
 
@@ -333,12 +460,17 @@ AI Portfolio/
     |
     |-- Olist_BI2_Reference/
         |
+        |-- BI2_KPI_Dictionary.csv
+        |-- README_setup.txt
         |-- 03_Exports/
             |
             |-- bi2_seller_delivery_performance.csv
 ```
 
-The processed dataset is stored outside the Git repository.
+The processed dataset and reference documents are stored outside
+the Git repository. The exact folder names and file locations
+are required by this prototype. Do not point the tools at the
+original academic submission.
 
 ### Create a Python Virtual Environment
 
@@ -409,13 +541,48 @@ python seller_tools.py
 python ask_olist_tools.py
 ```
 
-### Run the Latest Multi-step AI Agent
+### Run the Earlier Multi-step AI Agent (Version 0.4)
 
 ```powershell
 python ask_olist_agent.py
 ```
 
-Enter a business question in the terminal.
+### Query the Knowledge Retrieval Engine (Version 0.5)
+
+```powershell
+python knowledge_retrieval.py
+```
+
+### Run the Standalone RAG Assistant (Version 0.5)
+
+```powershell
+python ask_olist_rag.py
+```
+
+### Run the Latest Integrated Multi-Tool RAG Agent (Version 0.6.1)
+
+```powershell
+python ask_olist_agent_rag.py
+```
+
+The latest agent uses the local model for planning and answer
+creation. Its requested context window is 8,192 tokens, so
+responses can be slower than earlier prototypes on CPU hardware.
+
+### Run Automated Retrieval Regression Tests
+
+```powershell
+python evaluate_retrieval.py
+```
+
+The evaluation requires the local reference documents but does
+not require Ollama or additional dependencies. The benchmark is
+specific to the current reference revision. When the source
+versions change, review the expected document positions before
+interpreting results. The script returns a nonzero exit code
+if any defined test fails.
+
+Enter a business question in the terminal when using an interactive assistant.
 
 Type `exit` to close the interactive assistant.
 
@@ -428,17 +595,23 @@ Safety measures include:
 
 - A separate reference copy of the BI2 dataset.
 - Explicit dataset path validation in the tool-enabled applications.
-- Read-only CSV access.
+- Read-only CSV and text access.
+- A document filename allowlist and resolved path validation.
 - Restricted analytical function execution.
 - Tool argument validation.
 - Limits on the number of returned seller records.
-- Limits on agent execution rounds.
+- Limits on agent execution rounds and knowledge passage counts.
+- Current-turn evidence references and structural citation checks.
+- Instructions to treat retrieved text as evidence, not commands.
 - Exclusion rules for datasets, databases and virtual environments.
 - Local AI inference through Ollama.
 
 The agent does not have tools for modifying the original BI2
 project, executing arbitrary terminal commands or performing
-external business transactions.
+external business transactions. These are application-level controls;
+they are not a complete security boundary or a production security
+audit. Local documents, seller identifiers and raw terminal outputs
+should not be committed. Check staged changes before publishing.
 
 ## Development History
 
@@ -475,9 +648,33 @@ external business transactions.
 - Preserved previous working application versions.
 - Verified multi-tool execution on the local development system.
 
+### Version 0.5 - Standalone RAG Prototype
+
+- Loaded the local KPI dictionary and README documentation.
+- Implemented keyword-based retrieval with source locations.
+- Added document-aware weighting and record validation.
+- Generated answers using retrieved passages with citations.
+- Demonstrated that unsupported questions can be declined.
+
+### Version 0.6 - Integrated Multi-Tool RAG Agent
+
+- Added both seller analytics and documentation retrieval to one agent.
+- Implemented bounded, read-only multi-tool execution.
+- Identified inconsistent tool selection and invented source identifiers in initial testing.
+
+### Version 0.6.1 - Validated Multi-Tool RAG Agent
+
+- Separated tool planning from evidence-grounded answer generation.
+- Introduced general evidence requirements, duplicate-call reuse and citation checks.
+- Diagnosed a CSV parsing issue: the header-only dialect inference did not handle escaped double quotes correctly. Explicit CSV settings restored all 41 KPI records without modifying source files.
+- Improved relevance scoring with KPI-title phrase matching and balanced README weighting (retrieval engine Version 0.5).
+- Added an eight-case automated retrieval evaluation. All eight defined cases passed on the local reference dataset.
+- Verified combined seller comparisons and document retrieval through local manual tests.
+- Preserved earlier prototypes and documented remaining accuracy limitations.
+
 ## Current Development Status
 
-Version 0.4 - Working Multi-step AI Agent Prototype.
+Version 0.6.1 - Working local multi-tool RAG prototype with an initial retrieval regression benchmark.
 
 | Capability | Status |
 |---|---|
@@ -491,7 +688,13 @@ Version 0.4 - Working Multi-step AI Agent Prototype.
 | Multiple tool calls | Implemented |
 | Controlled agent loop | Implemented |
 | Dynamic SQL analytics | Planned |
-| Retrieval-Augmented Generation | Planned |
+| Retrieval-Augmented Generation | Implemented (lexical retrieval) |
+| Integrated seller analytics and RAG | Implemented |
+| Document structure validation | Implemented |
+| Evidence-reference validation | Implemented (structural checks) |
+| Automated retrieval regression tests | Implemented (8/8 defined cases passed) |
+| End-to-end answer and tool evaluation | Partial; manual tests performed |
+| Vector embeddings and semantic retrieval | Planned |
 | Model Context Protocol integration | Planned |
 | Graphical user interface | Planned |
 | Business workflow automation | Planned |
@@ -504,9 +707,15 @@ Version 0.4 - Working Multi-step AI Agent Prototype.
 - AI-generated responses can contain inaccuracies.
 - Exact identifiers should be verified against Python tool output.
 - The agent does not yet support unrestricted dataset exploration.
+- Keyword-based retrieval can miss relevant passages or return unrelated text, especially for paraphrases or unsupported questions.
+- Routing requirements cover selected question patterns, not every possible business intent.
+- A valid citation does not guarantee that the cited passage supports every claim; numbers may be omitted and interpretations may be incorrect.
+- The eight retrieval tests are an initial local regression benchmark, not a statistically representative evaluation of AI answer quality.
+- The copied documentation can contain historical limitations or unverified live Power BI results; it must not be interpreted as a current production-system status.
+- The local model can have latency and context limitations. Some code-editor warnings remain unreviewed.
 - Conversation memory is temporary.
 - The application currently uses a local command-line interface.
-- The original processed BI2 export is required to reproduce results.
+- Authorised reference copies of the processed BI2 export and documentation are required to reproduce results.
 - Historical risk classifications do not establish causation.
 - Historical performance does not guarantee future delivery reliability.
 - The prototype is not a production-ready business decision system.
@@ -518,10 +727,11 @@ Version 0.4 - Working Multi-step AI Agent Prototype.
 Introduce controlled, read-only SQL queries to support
 more flexible business analysis.
 
-### Retrieval-Augmented Generation (RAG)
+### Semantic and Hybrid Retrieval
 
-Enable the assistant to retrieve relevant KPI definitions,
-business rules and documentation.
+Extend the existing keyword-based RAG implementation with
+vector embeddings and semantic retrieval, and compare the methods
+against regression tests and unseen question paraphrases.
 
 ### Advanced AI Agents
 
@@ -530,8 +740,10 @@ investigation capabilities.
 
 ### AI Evaluation
 
-Develop systematic testing for factual accuracy, tool selection,
-business-rule adherence and reliable analytical outputs.
+Expand the initial retrieval regression suite with tool-selection
+and end-to-end answer evaluation, including unseen questions,
+claim-level evidence support, numerical completeness, unsupported
+requests and business-rule adherence.
 
 ### Model Context Protocol (MCP)
 
