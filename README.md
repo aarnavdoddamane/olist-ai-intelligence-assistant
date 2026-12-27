@@ -1,8 +1,8 @@
 # Olist AI Intelligence Assistant
 
-**Current application:** Version 0.6.1 - Validated Multi-Tool RAG Agent
+**Current application:** Version 0.7.1 - Context-Preserving Multi-Tool RAG Agent
 
-**Retrieval engine:** Version 0.5 - Enhanced Relevance Ranking
+**Retrieval engines:** Keyword retrieval V0.5; semantic retrieval V0.1; experimental hybrid retrieval V0.1
 
 **Development status:** Local, read-only learning prototype
 
@@ -15,7 +15,8 @@ e-commerce delivery performance and seller risk.
 The project extends an existing Business Intelligence 2 (BI2)
 academic project by incorporating Python, local Large Language
 Models (LLMs), conversational AI, analytical tool calling,
-Retrieval-Augmented Generation (RAG) and controlled multi-step
+Retrieval-Augmented Generation (RAG), local text embeddings, semantic
+search, model-assisted query reformulation and controlled multi-step
 agent workflows.
 
 The objective is to transform verified business data into
@@ -47,6 +48,8 @@ verified analytical results and receive management recommendations.
 - Retrieve relevant business definitions and methodology from documentation.
 - Ground responses in structured data and retrieved documentation.
 - Evaluate retrieval behaviour through automated regression tests.
+- Compare lexical, semantic and hybrid retrieval against the same source-retrieval benchmark.
+- Improve retrieval of business-language paraphrases through context-preserving query reformulation.
 - Reduce unsupported AI-generated conclusions.
 - Establish a foundation for enterprise AI applications.
 
@@ -139,12 +142,15 @@ missing records or poor seller performance.
 | Requests | Communicating with the local AI API |
 | JSON | Structured data exchange |
 | Ollama | Running the AI model locally |
-| Qwen3 | Natural-language understanding and AI responses |
+| Qwen3 | Natural-language understanding, planning, query reformulation and AI responses |
+| Nomic Embed Text v1.5 | Local 768-dimensional text embeddings |
+| Cosine similarity | Ranking document embeddings by similarity to a query |
+| Reciprocal Rank Fusion (RRF) | Experimental fusion of lexical and semantic rankings |
 | Git | Local version control |
 | GitHub | Source-code repository and portfolio |
 | Visual Studio Code | Development environment |
 
-## Local AI Model
+## Local AI Models
 
 The application currently uses:
 
@@ -157,10 +163,71 @@ the local API endpoint:
 
 `http://localhost:11434/api/chat`
 
+The advanced retrieval pipeline also uses `nomic-embed-text:v1.5`
+through `http://127.0.0.1:11434/api/embed`. The embedding model
+produces 768-dimensional vectors. The document and query inputs use
+`search_document:` and `search_query:` task prefixes respectively.
+The implementation requests a 2,048-token embedding context and
+rejects implicit truncation. Document embeddings are built in memory
+from the same validated local passages; no vector database or
+external embedding service is required.
+
 The current implementation does not require a paid external
 AI API or a cloud-hosted language model.
 
-## System Architecture (Version 0.6.1)
+## System Architecture (Version 0.7.1)
+
+```text
+Business question + recent conversational context
+                         |
+                         v
+              Local Qwen tool planning
+                         |
+                         v
+          Python tool allowlist and evidence requirements
+                  /                         \
+                 v                           v
+           get_top_sellers             search_knowledge
+         Read-only seller CSV          Original + focused query
+                 |                           |
+                 |                           v
+                 |                KPI catalogue-guided rewrite
+                 |                           |
+                 |                  Lexical + semantic search
+                 |                           |
+                 |               Rank interleaving and deduplication
+                 |                  Exact measure dependencies
+                 v                           v
+              Current-turn evidence register (DATA, T, S)
+                         |
+                         v
+             Separate grounded answer generation
+                         |
+                         v
+              Structural evidence-reference checks
+                         |
+                         v
+                   Answer with citations
+```
+
+The semantic index is built once per process from the approved local
+knowledge documents. The advanced agent preserves the original user
+question when asking the language model to reformulate a search query.
+It considers semantic results for the original, reformulated and
+planner-focused queries, alongside keyword results for the reformulated
+query. It interleaves ranked candidates, removes duplicates by source
+and location, and can retrieve a referenced KPI measure by exact title
+from a documented numerator or denominator field. Up to three passages
+are returned for an advanced knowledge search. Rewrites and semantic
+query results are reused within the current turn.
+
+The experimental equal-weight RRF module is not the default advanced
+agent retrieval strategy: its initial benchmark did not improve on
+semantic-only retrieval. A valid citation is still not proof of claim
+accuracy or completeness. Multi-topic evidence coverage remains a
+known limitation (see evaluation results below).
+
+### Earlier integrated architecture (Version 0.6.1)
 
 ```text
 Business question + recent conversational context
@@ -220,6 +287,11 @@ olist-ai-intelligence-assistant/
 |-- ask_olist_rag.py
 |-- ask_olist_agent_rag.py
 |-- evaluate_retrieval.py
+|-- semantic_retrieval.py
+|-- evaluate_search_methods.py
+|-- hybrid_retrieval.py
+|-- query_reformulation.py
+|-- ask_olist_agent_advanced.py
 |-- requirements.txt
 |-- .gitignore
 |-- README.md
@@ -240,6 +312,11 @@ olist-ai-intelligence-assistant/
 | ask_olist_rag.py | Implements the standalone evidence-grounded RAG prototype |
 | ask_olist_agent_rag.py | Implements integrated RAG and seller tools with separate planning and answer generation |
 | evaluate_retrieval.py | Runs eight deterministic source-retrieval regression tests |
+| semantic_retrieval.py | Builds an in-memory local embedding index and ranks passages by cosine similarity |
+| evaluate_search_methods.py | Compares keyword and semantic retrieval on 11 answerable questions plus two unsupported diagnostics |
+| hybrid_retrieval.py | Implements experimental RRF and a three-method retrieval comparison |
+| query_reformulation.py | Uses the local LLM and dynamic KPI catalogue to reformulate search queries |
+| ask_olist_agent_advanced.py | Implements V0.7.1 advanced multi-tool RAG using earlier agent utilities and the new retrieval modules |
 | requirements.txt | Records Python dependencies |
 | .gitignore | Excludes unnecessary and sensitive local files from Git tracking |
 | README.md | Documents the project |
@@ -345,8 +422,10 @@ The current knowledge base contains 41 validated KPI records and
 eight README passages, for a total of 49 searchable passages.
 The standalone retrieval engine permits one to five results.
 The integrated `search_knowledge` tool permits one to three.
-This is lexical retrieval; vector embeddings and semantic search
-are not yet implemented.
+This describes the earlier lexical retrieval engine, which remains
+available and unchanged. The new semantic retrieval engine loads the
+same validated passages and can be evaluated independently or used
+by the advanced agent.
 
 ### Integrated knowledge and analytical tools
 
@@ -408,6 +487,84 @@ response omitted a requested figure despite correct retrieval, and
 other responses contained unsupported interpretations or required
 citation retries. These are recognised limitations.
 
+### Semantic retrieval and query reformulation
+
+- The embedding module builds an in-memory index of all 49 validated passages in batches of eight.
+- It validates embedding count, vector dimensions and finite values, then normalizes the vectors and ranks results using cosine similarity.
+- The standalone semantic search accepts one to five passages and returns original text, source, location and similarity score.
+- No embeddings are persisted in Git or a vector database.
+- Query reformulation retrieves the available KPI catalogue dynamically from the local documentation. The language model proposes a focused search query, not an analytical answer.
+- The advanced agent retains the original question alongside reformulated and planner-focused searches, reducing the risk of losing user intent. Exact documented measure dependencies can improve denominator coverage.
+
+### Comparative retrieval evaluation
+
+An expanded development benchmark contains 11 answerable questions
+with manually specified expected sources and two unsupported questions
+used for diagnostics. All methods use the same local knowledge base.
+The expected source locations are evaluation fixtures, not runtime
+question-to-answer rules. The two unsupported diagnostics are excluded
+from the answerable-case metrics.
+
+Definitions:
+
+- **Hit@1:** Percentage of questions with at least one expected source ranked first.
+- **Hit@3:** Percentage with at least one expected source in the top three.
+- **Complete evidence@3:** Percentage with all expected sources in the top three.
+- **MRR@3:** Mean reciprocal rank of the first expected source, or zero when absent from the top three.
+- **Mean query latency:** Time per retrieval after any required index construction; excludes language-model answer generation.
+
+Observed local three-method comparison:
+
+| Metric | Keyword | Semantic | Hybrid (RRF) |
+|---|---:|---:|---:|
+| Hit@1 | 72.73% | 72.73% | 72.73% |
+| Hit@3 | 72.73% | 90.91% | 72.73% |
+| Complete evidence@3 | 8/11 (72.73%) | 10/11 (90.91%) | 8/11 (72.73%) |
+| MRR@3 | 0.7273 | 0.8030 | 0.7273 |
+| Mean query latency | 0.0104 s | 0.0549 s | 0.0654 s |
+
+Semantic index construction took approximately 21.3 seconds in this
+run, separate from per-query retrieval latency. The standalone
+keyword-versus-semantic comparison produced the same source-coverage
+results. Equal-weight RRF (constant 60, five candidates per method)
+underperformed semantic retrieval on paraphrased questions in this
+small evaluation, so hybrid retrieval is retained as an experiment.
+
+These are observed retrieval results for a small, development-driven
+benchmark, not held-out generalisation results or overall AI answer
+accuracy. They do not measure end-to-end response latency or establish
+that semantic retrieval is always superior. The earlier eight-case
+regression benchmark is separate.
+
+### Reformulation and advanced-agent validation
+
+Targeted manual testing showed that the original semantic search
+missed the documented total-payment KPI for a paraphrased customer
+payment question. Catalogue-guided query reformulation retrieved the
+correct KPI as the first result in both keyword and semantic search.
+An initial integrated implementation (V0.7) nevertheless failed when
+its planner changed the question from payments to revenue. V0.7.1
+reformulates the original user question, retains alternate search
+queries and resolves exact referenced measures from retrieved passages.
+
+| Manual V0.7.1 scenario | Observed outcome |
+|---|---|
+| High-risk share among assessable sellers | Correct percentage and denominator explanation |
+| Informal question about customer payments | Correct documented historical payment baseline, not interpreted as revenue or profit |
+| Compare two seller groups and explain both thresholds | Correct seller-ranking tool results; moderate-risk lower threshold omitted from answer because the required supporting passage was not retrieved |
+| Unsupported annual marketing budget question | Correct insufficient-evidence response |
+
+These targeted tests demonstrate working capabilities but not fully
+verified answer accuracy. The combined-question test is a partial
+result, not a pass. The documented moderate-risk rule remains at least
+30 eligible associations and a late delivery rate from 8% to below 12%.
+The fixed evidence budget and dependency expansion can displace a
+needed passage when the question has multiple topics. Improve
+subquestion coverage and answer validation before a production-style
+release. Similarity scores alone cannot determine whether a question
+is answerable. Raw seller identifiers and reference documents are not
+included in these evaluation examples.
+
 ## Example Business Questions
 
 - How many sellers are classified as high risk?
@@ -420,6 +577,8 @@ citation retries. These are recognised limitations.
 - Explain the denominator used for the high-risk share of all sellers and cite the documentation.
 - Compare ranked seller groups and explain their documented classification thresholds.
 - Retrieve a documented KPI baseline and explain its analytical limitations.
+- How much money did customers pay through the marketplace?
+- How much historical order activity is required before a seller can be assessed?
 - Which parts of the reference documentation support a particular business interpretation?
 
 The questions are not individually hardcoded.
@@ -438,6 +597,7 @@ general keyword-based routing rules.
 - Git
 - Ollama
 - The required Qwen model
+- The Nomic embedding model for advanced retrieval and comparative tests
 - An authorised copy of the processed BI2 seller performance dataset
 - Authorised local copies of the KPI dictionary and README documentation for RAG
 
@@ -495,12 +655,13 @@ python -m pip install -r requirements.txt
 Alternatively, the virtual environment's Python interpreter
 can be used directly if PowerShell activation is unavailable.
 
-### Download the Local AI Model
+### Download the Local AI Models
 
 If the model has not already been downloaded:
 
 ```powershell
 ollama pull qwen3:4b-instruct-2507-q4_K_M
+ollama pull nomic-embed-text:v1.5
 ```
 
 Verify the installation:
@@ -559,15 +720,51 @@ python knowledge_retrieval.py
 python ask_olist_rag.py
 ```
 
-### Run the Latest Integrated Multi-Tool RAG Agent (Version 0.6.1)
+### Run the Earlier Integrated Multi-Tool RAG Agent (Version 0.6.1)
 
 ```powershell
 python ask_olist_agent_rag.py
 ```
 
-The latest agent uses the local model for planning and answer
+The integrated agent uses the local model for planning and answer
 creation. Its requested context window is 8,192 tokens, so
 responses can be slower than earlier prototypes on CPU hardware.
+
+### Run the Latest Advanced RAG Agent (Version 0.7.1)
+
+```powershell
+python ask_olist_agent_advanced.py
+```
+
+Both local models and the authorized reference files are required.
+The application reports the document validation and embedding index
+progress at startup. Index construction takes roughly 20–21 seconds
+on the observed development system. Query planning, reformulation,
+answer synthesis and validation retries can require multiple local
+LLM calls. End-to-end response latency has not yet been benchmarked.
+
+### Run Semantic Retrieval and Query Reformulation Independently
+
+```powershell
+python semantic_retrieval.py
+python query_reformulation.py
+```
+
+Use the interactive prompts to inspect returned sources or compare
+original and reformulated query rankings. These experiments show
+retrieval results, not verified answers.
+
+### Compare Search Methods
+
+```powershell
+python evaluate_search_methods.py
+python hybrid_retrieval.py --evaluate
+```
+
+The first command compares keyword and semantic retrieval. The second
+adds experimental RRF hybrid retrieval. Both require the local
+reference files and the embedding model; they measure retrieval,
+not generated answer accuracy.
 
 ### Run Automated Retrieval Regression Tests
 
@@ -605,6 +802,8 @@ Safety measures include:
 - Instructions to treat retrieved text as evidence, not commands.
 - Exclusion rules for datasets, databases and virtual environments.
 - Local AI inference through Ollama.
+- In-memory document embeddings and turn-local retrieval caches without external AI APIs.
+- Original-question preservation alongside model-proposed search terms.
 
 The agent does not have tools for modifying the original BI2
 project, executing arbitrary terminal commands or performing
@@ -672,9 +871,25 @@ should not be committed. Check staged changes before publishing.
 - Verified combined seller comparisons and document retrieval through local manual tests.
 - Preserved earlier prototypes and documented remaining accuracy limitations.
 
+### Version 0.7 - Advanced Semantic Retrieval Agent
+
+- Installed a local Nomic embedding model and implemented semantic retrieval over the existing local knowledge corpus.
+- Compared lexical and semantic retrieval with an expanded source-retrieval benchmark.
+- Implemented and evaluated experimental RRF hybrid retrieval.
+- Added catalogue-guided query reformulation and integrated it with multi-tool agent planning.
+- Identified query drift and denominator interpretation problems during live tests.
+
+### Version 0.7.1 - Context-Preserving Multi-Tool RAG Agent
+
+- Reformulated the original question and retained original and focused search variants.
+- Added exact documented measure-dependency retrieval and turn-local rewrite caching.
+- Demonstrated the correct retrieval and interpretation of the payment KPI for a paraphrased question and corrected the assessable-seller denominator explanation.
+- Retained earlier application versions and documented the remaining multi-topic evidence-coverage limitation.
+- Deferred general performance optimization and full end-to-end evaluation to a later development stage.
+
 ## Current Development Status
 
-Version 0.6.1 - Working local multi-tool RAG prototype with an initial retrieval regression benchmark.
+Version 0.7.1 - Working local advanced multi-tool RAG learning prototype with semantic retrieval, query reformulation and comparative retrieval benchmarks.
 
 | Capability | Status |
 |---|---|
@@ -688,13 +903,18 @@ Version 0.6.1 - Working local multi-tool RAG prototype with an initial retrieval
 | Multiple tool calls | Implemented |
 | Controlled agent loop | Implemented |
 | Dynamic SQL analytics | Planned |
-| Retrieval-Augmented Generation | Implemented (lexical retrieval) |
+| Retrieval-Augmented Generation | Implemented (lexical and semantic retrieval) |
 | Integrated seller analytics and RAG | Implemented |
 | Document structure validation | Implemented |
 | Evidence-reference validation | Implemented (structural checks) |
 | Automated retrieval regression tests | Implemented (8/8 defined cases passed) |
 | End-to-end answer and tool evaluation | Partial; manual tests performed |
-| Vector embeddings and semantic retrieval | Planned |
+| Vector embeddings and semantic retrieval | Implemented (49 passages indexed) |
+| Comparative retrieval evaluation | Implemented (11 answerable cases; semantic complete evidence@3: 10/11) |
+| Hybrid retrieval (RRF) | Implemented and evaluated; experimental, not default |
+| Model-assisted query reformulation | Implemented with original-question preservation |
+| Documented measure-dependency retrieval | Implemented; multi-topic coverage remains incomplete |
+| Performance optimization | Planned |
 | Model Context Protocol integration | Planned |
 | Graphical user interface | Planned |
 | Business workflow automation | Planned |
@@ -710,7 +930,11 @@ Version 0.6.1 - Working local multi-tool RAG prototype with an initial retrieval
 - Keyword-based retrieval can miss relevant passages or return unrelated text, especially for paraphrases or unsupported questions.
 - Routing requirements cover selected question patterns, not every possible business intent.
 - A valid citation does not guarantee that the cited passage supports every claim; numbers may be omitted and interpretations may be incorrect.
-- The eight retrieval tests are an initial local regression benchmark, not a statistically representative evaluation of AI answer quality.
+- The eight-case regression suite and 11-case comparative benchmark are development tests, not statistically representative evaluations of AI answer quality.
+- Semantic search can return unrelated results for unsupported questions; high similarity is not evidence of answerability.
+- Model-assisted query reformulation can drift, and the fixed evidence budget can omit sources needed for compound questions.
+- The advanced agent returned incomplete moderate-risk threshold information in a combined live test despite correctly executed ranking tools.
+- Embeddings are rebuilt on every application startup. Additional planning and rewriting calls increase latency; end-to-end performance remains unmeasured.
 - The copied documentation can contain historical limitations or unverified live Power BI results; it must not be interpreted as a current production-system status.
 - The local model can have latency and context limitations. Some code-editor warnings remain unreviewed.
 - Conversation memory is temporary.
@@ -727,11 +951,12 @@ Version 0.6.1 - Working local multi-tool RAG prototype with an initial retrieval
 Introduce controlled, read-only SQL queries to support
 more flexible business analysis.
 
-### Semantic and Hybrid Retrieval
+### Retrieval and Performance Refinement
 
-Extend the existing keyword-based RAG implementation with
-vector embeddings and semantic retrieval, and compare the methods
-against regression tests and unseen question paraphrases.
+Improve evidence allocation for compound questions, assess unseen
+question paraphrases, explore conditional reformulation and index
+caching, and benchmark end-to-end speed without sacrificing
+answer quality.
 
 ### Advanced AI Agents
 
@@ -749,6 +974,11 @@ requests and business-rule adherence.
 
 Explore standardised integration between AI applications,
 business data sources and external tools.
+
+### Business Workflow Automation
+
+Explore scheduled analysis and report generation with human review
+and explicit approval where appropriate.
 
 ### Graphical User Interface
 
