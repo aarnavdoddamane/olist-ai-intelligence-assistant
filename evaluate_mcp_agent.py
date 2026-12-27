@@ -1,4 +1,5 @@
-"""Day 8: deterministic regression tests for the V0.9.2 MCP agent.
+"""Deterministic regression tests for the V0.9.3.3 MCP agent.
+V0.1 baseline tests retained; additional V0.2 reliability regressions.
 
 Run: python evaluate_mcp_agent.py
 No Ollama calls, live MCP connections, reference-data reads, or file writes
@@ -18,6 +19,7 @@ from unittest.mock import AsyncMock, patch
 
 import ask_olist_agent_mcp_advanced as agent
 import olist_mcp_server_advanced as server
+import evaluate_live_agent as live
 from text_to_sql import CalendarDateQueryRejected, validate_calendar_date_contract
 
 
@@ -240,7 +242,8 @@ class SQLScopeTests(unittest.TestCase):
 
 class RetrievalTests(unittest.TestCase):
     def test_advanced_retrieval_passage_budget(self):
-        ranked = [("fixture semantic", dict(PASSAGE_FIXTURE, title=f"Result {i}"))
+        ranked = [("fixture semantic", dict(PASSAGE_FIXTURE, title=f"Result {i}",
+                                          location=f"Data record {i + 1}"))
                   for i in range(4)]
         with patch.object(server, "knowledge", [PASSAGE_FIXTURE]), \
              patch.object(server, "semantic_index", object()), \
@@ -305,6 +308,8 @@ class MCPHostTests(unittest.IsolatedAsyncioTestCase):
         first_call = client.call_tool.await_args_list[0].args
         self.assertEqual(first_call[1]["question"], FOCUS)
         self.assertEqual(first_call[1]["original_question"], MIXED)
+        # A narrower planner-selected limit must not drop KPI dependencies.
+        self.assertEqual(client.call_tool.await_args_list[1].args[1]["limit"], 3)
 
     async def test_duplicate_calls_not_reexecuted(self):
         q = "How many distinct orders are recorded in SQLite?"
@@ -367,11 +372,505 @@ class AnswerValidationTests(unittest.IsolatedAsyncioTestCase):
         model.assert_not_called()
 
 
+
+class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_no_call_sql_refusal_checks_required_tool(self):
+        q = "Using SQLite, what was annual net income?"
+        data = {"status": "unsupported",
+                "reason": "The approved schema does not contain company revenue and expense records for profit.",
+                "reason_origin": "approved_schema"}
+        client = fake_client(result(data))
+        with patch.object(agent, "call_ollama",
+                          return_value={"content": "NOT_ENOUGH_EVIDENCE"}) as model, \
+             patch.object(agent, "parse_tool_call", side_effect=fake_parse):
+            evidence, failures, required = await agent.collect_evidence(client, q, [], [], {})
+        self.assertEqual(evidence, {})
+        self.assertEqual(required, {"query_database"})
+        client.call_tool.assert_awaited_once_with(
+            "query_database", {"question": q, "original_question": q})
+        self.assertEqual(model.call_count, 1)
+        self.assertEqual(failures[0]["reason_origin"], "approved_schema")
+        with patch.object(agent, "call_ollama") as model:
+            answer = await agent.generate_answer(q, [], evidence, failures, required)
+        model.assert_not_called()
+        self.assertIn("expense records", answer)
+        self.assertIn("No supported SQL calculation was executed", answer)
+
+    async def test_no_call_compound_does_not_invent_sql_focus(self):
+        client = fake_client()
+        with patch.object(agent, "call_ollama",
+                          return_value={"content": "NOT_ENOUGH_EVIDENCE"}) as planner:
+            evidence, failures, required = await agent.collect_evidence(client, MIXED, [], [], {})
+        self.assertEqual(evidence, {})
+        self.assertEqual(failures, [])
+        self.assertEqual(required, REQUIRED_MIXED)
+        self.assertEqual(planner.call_count, agent.MAX_ROUNDS)
+        client.call_tool.assert_not_awaited()
+
+    async def test_grouped_valid_citations_normalized(self):
+        text = "Fixture result and denominator [E1, E2]."
+        with patch.object(agent, "call_ollama", return_value={"content": text}):
+            answer = await agent.generate_answer(
+                MIXED, [], combined_evidence(), [], REQUIRED_MIXED)
+        self.assertEqual(answer, "Fixture result and denominator [E1] [E2].")
+
+    async def test_location_format_validated_against_tool_result(self):
+        text = "Fixture SQL [E1]. Denominator [E2, Data record 1]."
+        with patch.object(agent, "call_ollama", return_value={"content": text}):
+            answer = await agent.generate_answer(
+                MIXED, [], combined_evidence(), [], REQUIRED_MIXED)
+        self.assertEqual(answer, "Fixture SQL [E1]. Denominator [E2] (Data record 1).")
+
+    async def test_false_location_rejected(self):
+        text = "Fixture SQL [E1]. Denominator [E2, Data record 999]."
+        with patch.object(agent, "call_ollama", return_value={"content": text}):
+            answer = await agent.generate_answer(
+                MIXED, [], combined_evidence(), [], REQUIRED_MIXED)
+        self.assertIn(agent.FALLBACK_MARKER, answer)
+        self.assertNotIn("999", answer)
+        self.assertIn("order_count: 123", answer)
+        self.assertIn("Denominator: Total entities", answer)
+
+    async def test_group_with_unknown_label_rejected_not_silently_removed(self):
+        text = "Unverified draft [E1, E99] plus [E2]."
+        with patch.object(agent, "call_ollama", return_value={"content": text}):
+            answer = await agent.generate_answer(
+                MIXED, [], combined_evidence(), [], REQUIRED_MIXED)
+        self.assertIn(agent.FALLBACK_MARKER, answer)
+        self.assertNotIn("E99", answer)
+        self.assertNotIn("Unverified draft", answer)
+
+    async def test_all_ranking_results_need_citations(self):
+        def ranking(risk):
+            return {"tool": "get_top_sellers", "arguments": {},
+                    "result": {"records": [{"risk_class": risk, "eligible_order_count": 123}]}}
+        evidence = {"E1": ranking("HIGH_RISK"), "E2": ranking("MODERATE_RISK")}
+        with patch.object(agent, "call_ollama", return_value={"content": "Both rankings [E1]"}):
+            answer = await agent.generate_answer(
+                "Compare high-risk and moderate-risk sellers", [], evidence, [], {"get_top_sellers"})
+        self.assertIn(agent.FALLBACK_MARKER, answer)
+        self.assertIn("Required evidence was not cited", answer)
+
+    async def test_unverified_failure_reason_is_not_asserted(self):
+        failures = [{"tool": "query_database", "status": "unsupported",
+                     "reason": "Unverified assertion from model",
+                     "reason_origin": "unverified_tool_report"}]
+        with patch.object(agent, "call_ollama") as model:
+            answer = await agent.generate_answer("Example", [], {}, failures, {"query_database"})
+        model.assert_not_called()
+        self.assertIn("sufficient evidence", answer)
+        self.assertNotIn("Unverified assertion", answer)
+
+    def test_explicit_financial_capability_rejection_no_sql_or_model(self):
+        q = "Using the database, calculate net income for the last year."
+        with patch.object(server, "schema_catalogue", {"fixture": True}), \
+             patch.object(server, "generate_sql_plan") as planner, \
+             patch.object(server, "execute_sql_query") as execute:
+            answer = server.query_database(q)
+        self.assertEqual(answer["status"], "unsupported")
+        self.assertEqual(answer["reason_origin"], "approved_schema")
+        self.assertIn("profit", answer["reason"])
+        planner.assert_not_called()
+        execute.assert_not_called()
+
+    def test_payment_exclusion_is_not_profit_request(self):
+        for question in (
+            "What is the sum of recorded payments, not profit?",
+            "Show total payments rather than company revenue.",
+            "Calculate recorded payments without estimating profit.",
+            "What is the total freight cost?",
+        ):
+            with self.subTest(question=question):
+                self.assertIsNone(server.unsupported_financial_scope(question))
+
+    def test_financial_scope_covers_distinct_absent_measures(self):
+        for question in (
+            "What was annual net profit?",
+            "Calculate net income.",
+            "How much was the operating margin?",
+            "What was the marketing budget?",
+            "Show company revenue.",
+        ):
+            with self.subTest(question=question):
+                self.assertIsNotNone(server.unsupported_financial_scope(question))
+
+    def test_population_dependency_preserves_two_primary_results(self):
+        first = dict(PASSAGE_FIXTURE, title="Screening A", location="Data record 10",
+                     text="Eligible population: Entities at or above the screening threshold")
+        second = dict(PASSAGE_FIXTURE, title="Screening B", location="Data record 11",
+                      text="Eligible population: Eligible entities with second-band values")
+        third = dict(PASSAGE_FIXTURE, title="Other measure", location="Data record 12")
+        dependent = dict(PASSAGE_FIXTURE, title="Eligible Entities", location="Data record 13",
+                         text="Eligible population: Entities meeting the sample minimum")
+        ranked = [("fixture", p) for p in (first, second, third)]
+        actual = server.add_population_dependency(ranked, [first, second, third, dependent], 3)
+        self.assertEqual([p["location"] for _, p in actual],
+                         ["Data record 10", "Data record 11", "Data record 13"])
+        self.assertEqual(actual[-1][0], "Referenced measure (Eligible population)")
+        self.assertEqual(len(server.add_population_dependency(ranked, [dependent], 2)), 2)
+
+    def test_population_dependency_does_not_overwrite_existing_reference(self):
+        ranked = [("fixture", PASSAGE_FIXTURE),
+                  ("fixture", dict(PASSAGE_FIXTURE, location="Data record 2",
+                                   text="Eligible population: Eligible entities with second-band values")),
+                  ("Referenced measure (Denominator)", dict(PASSAGE_FIXTURE, location="Data record 3"))]
+        dependent = dict(PASSAGE_FIXTURE, title="Eligible entities", location="Data record 4")
+        self.assertEqual(server.add_population_dependency(ranked, [dependent], 3), ranked)
+
+    def test_live_evaluator_does_not_pass_partial_evidence_fallback(self):
+        evidence = {"E1": {"tool": "query_database",
+                           "result": dict(SQL_FIXTURE, status="executed",
+                                          rows=[{"order_count": 625}])}}
+        answer = agent.FALLBACK_MARKER + " 625 [E1]"
+        checks = live.evaluate("sql-canceled-count", evidence, [], {"query_database"}, answer)
+        self.assertFalse(all(passed for _, passed in checks))
+
+
+
+class DependencyCoverageTests(unittest.TestCase):
+    def fixtures(self):
+        other = dict(PASSAGE_FIXTURE, title="Active problem entities",
+                     location="Data record 51",
+                     text="Measure: Active problem entities\nEligible population: Problem entities only")
+        ratio = dict(PASSAGE_FIXTURE, title="Problem Share of Eligible Entities (%)",
+                     location="Data record 52",
+                     text="Measure: Problem Share of Eligible Entities (%)\nDenominator: Eligible Entities\nVerified baseline (unfiltered): 3.2 %")
+        target = dict(PASSAGE_FIXTURE, title="Eligible Entities",
+                      location="Data record 53",
+                      text="Measure: Eligible Entities\nEligible population: All entities meeting the sample minimum\nVerified baseline (unfiltered): 456")
+        distractor = dict(PASSAGE_FIXTURE, title="Other Measure", location="Data record 54")
+        return other, ratio, target, distractor
+
+    def test_exact_ratio_and_denominator_survive_distracting_rankings(self):
+        other, ratio, target, distractor = self.fixtures()
+        ranked = [("semantic", p) for p in (other, distractor, ratio)]
+        question = "What is the denominator of the problem share of eligible entities?"
+        selected = server.select_document_evidence(
+            ranked, [other, ratio, target, distractor], "active problems", question, 3)
+        self.assertEqual([p["location"] for _, p in selected],
+                         ["Data record 52", "Data record 53", "Data record 51"])
+        self.assertEqual(selected[1][0], "Referenced measure (Denominator)")
+        links = server.returned_measure_links([p for _, p in selected])
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0]["referenced_verified_baseline_unfiltered"], "456")
+        self.assertEqual(links[0]["referenced_eligible_population"],
+                         "All entities meeting the sample minimum")
+
+    def test_two_slot_direct_call_resolves_named_ratio_dependency(self):
+        other, ratio, target, distractor = self.fixtures()
+        selected = server.select_document_evidence(
+            [("semantic", p) for p in (other, ratio)], [other, ratio, target, distractor],
+            "Problem Share of Eligible Entities", "", 2)
+        self.assertEqual([p["location"] for _, p in selected],
+                         ["Data record 52", "Data record 53"])
+
+    def test_missing_dependency_is_not_fabricated(self):
+        other, ratio, target, distractor = self.fixtures()
+        selected = server.select_document_evidence(
+            [("semantic", p) for p in (other, ratio, distractor)],
+            [other, ratio, distractor], "Problem Share of Eligible Entities", "", 3)
+        self.assertEqual(server.returned_measure_links([p for _, p in selected]), [])
+        self.assertNotIn(target, [p for _, p in selected])
+
+    def test_fallback_also_follows_catalogue_denominator(self):
+        other, ratio, target, distractor = self.fixtures()
+        with patch.object(server, "knowledge", [other, ratio, target, distractor]), \
+             patch.object(server, "semantic_index", object()), \
+             patch.object(server, "advanced_search", side_effect=RuntimeError("fixture failure")), \
+             patch.object(server, "retrieve_passages", return_value=[other, ratio]):
+            evidence = server.search_knowledge("Problem Share of Eligible Entities", limit=3)
+        self.assertEqual(evidence["retrieval_method"], "keyword_fallback")
+        self.assertEqual(evidence["returned_passages"], 3)
+        self.assertEqual(evidence["requested_limit"], 3)
+        self.assertEqual(evidence["measure_links"][0]["referenced_location"], "Data record 53")
+
+
+
+class StructuredCompositionTests(unittest.IsolatedAsyncioTestCase):
+    # Fictional values and different measure titles demonstrate that answers
+    # are assembled from tool results, not the live benchmark's expectations.
+    question = (
+        "Using SQLite, how many distinct orders have the status approved? "
+        "Also explain the denominator of the problem share of eligible entities "
+        "according to the KPI dictionary, including the number of entities in "
+        "that denominator. Cite both sources."
+    )
+
+    def evidence(self):
+        _, ratio, target, _ = DependencyCoverageTests().fixtures()
+        docs = [ratio, target]
+        return {
+            "E1": {
+                "tool": "query_database",
+                "result": {
+                    "status": "executed",
+                    "sql": "SELECT COUNT(DISTINCT x.order_id) AS result FROM olist_orders x WHERE x.order_status = 'approved';",
+                    "columns": ["result"],
+                    "rows": [{"result": 321}],
+                    "truncated": False,
+                },
+            },
+            "E2": {
+                "tool": "search_knowledge",
+                "result": {"passages": docs, "measure_links": server.returned_measure_links(docs)},
+            },
+        }
+
+    async def test_complete_composition_uses_only_returned_values_and_no_model(self):
+        with patch.object(agent, "call_ollama") as model:
+            answer = await agent.generate_answer(
+                self.question, [], self.evidence(), [], REQUIRED_MIXED)
+        model.assert_not_called()
+        self.assertIn("321", answer)
+        self.assertIn("456", answer)
+        self.assertIn("Eligible Entities", answer)
+        self.assertIn("All entities meeting the sample minimum", answer)
+        self.assertIn("Data record 52", answer)
+        self.assertIn("Data record 53", answer)
+        self.assertIn("[E1]", answer)
+        self.assertIn("[E2]", answer)
+        self.assertNotIn(agent.FALLBACK_MARKER, answer)
+
+    def test_reverse_order_and_other_status(self):
+        evidence = self.evidence()
+        result = evidence["E1"]["result"]
+        result["sql"] = "SELECT COUNT(DISTINCT order_id) FROM olist_orders WHERE order_status = 'invoiced'"
+        result["rows"] = [{"result": 912}]
+        q = (
+            "What is the denominator of the Problem Share of Eligible Entities? "
+            "Also how many distinct historical orders have status invoiced? "
+            "Cite both sources."
+        )
+        answer = agent.structured_fact_answer(q, evidence, [], REQUIRED_MIXED)
+        self.assertIsNotNone(answer)
+        self.assertIn("912", answer)
+        self.assertLess(answer.index("Denominator"), answer.index("Distinct historical"))
+
+    def test_reference_only_numerator_uses_target_baseline(self):
+        ratio = dict(PASSAGE_FIXTURE, title="Problem Share of Entities",
+                     location="Data record 71",
+                     text="Measure: Problem Share of Entities\nNumerator: Problem Entities")
+        numerator = dict(PASSAGE_FIXTURE, title="Problem Entities",
+                         location="Data record 72",
+                         text="Measure: Problem Entities\nEligible population: Entities meeting screening rule\nVerified baseline (unfiltered): 58")
+        docs = [ratio, numerator]
+        evidence = {"E3": {"tool": "search_knowledge",
+                           "result": {"passages": docs, "measure_links": server.returned_measure_links(docs)}}}
+        answer = agent.structured_fact_answer(
+            "What is the numerator of Problem Share of Entities?", evidence, [],
+            {"search_knowledge"})
+        self.assertIsNotNone(answer)
+        self.assertIn("58", answer)
+        self.assertIn("[E3]", answer)
+
+    def test_mismatch_status_or_additional_filter_does_not_render(self):
+        for sql in (
+            "SELECT COUNT(DISTINCT order_id) FROM olist_orders WHERE order_status = 'processing'",
+            "SELECT COUNT(DISTINCT order_id) FROM olist_orders WHERE order_status = 'approved' AND order_approved_at IS NOT NULL",
+            "SELECT COUNT(order_id) FROM olist_orders WHERE order_status = 'approved'",
+        ):
+            with self.subTest(sql=sql):
+                evidence = self.evidence()
+                evidence["E1"]["result"]["sql"] = sql
+                self.assertIsNone(agent.structured_fact_answer(
+                    self.question, evidence, [], REQUIRED_MIXED))
+
+    def test_truncated_or_non_scalar_sql_is_not_rendered(self):
+        for change in ({"truncated": True}, {"rows": []}, {"rows": [{"result": True}]},
+                       {"rows": [{"result": 1}, {"result": 2}]}):
+            with self.subTest(change=change):
+                evidence = self.evidence()
+                evidence["E1"]["result"].update(change)
+                self.assertIsNone(agent.structured_fact_answer(
+                    self.question, evidence, [], REQUIRED_MIXED))
+
+    def test_missing_or_changed_dependency_does_not_render(self):
+        for change in ("missing", "changed"):
+            with self.subTest(change=change):
+                evidence = self.evidence()
+                data = evidence["E2"]["result"]
+                if change == "missing":
+                    data["passages"].pop()
+                else:
+                    data["measure_links"][0]["referenced_verified_baseline_unfiltered"] = "9999"
+                self.assertIsNone(agent.structured_fact_answer(
+                    self.question, evidence, [], REQUIRED_MIXED))
+
+    def test_unhandled_extra_subquestion_does_not_render(self):
+        self.assertIsNone(agent.structured_fact_answer(
+            self.question + " Also explain management actions.", self.evidence(), [],
+            REQUIRED_MIXED))
+
+    def test_filtered_or_interpretive_question_does_not_render(self):
+        for q in (
+            self.question.replace("status approved", "status approved in 2017"),
+            self.question.replace("Cite both sources.", "Compare both populations."),
+            self.question.replace("according to the KPI dictionary", "for the 2017 period"),
+        ):
+            with self.subTest(question=q):
+                self.assertIsNone(agent.structured_fact_answer(
+                    q, self.evidence(), [], REQUIRED_MIXED))
+
+    def test_document_passage_conflict_is_not_rendered(self):
+        evidence = self.evidence()
+        evidence["E2"]["result"]["passages"][1]["text"] += "\nVerified baseline (unfiltered): 9999"
+        self.assertIsNone(agent.structured_fact_answer(
+            self.question, evidence, [], REQUIRED_MIXED))
+
+    def test_incomplete_or_failed_evidence_never_uses_structured_answer(self):
+        self.assertIsNone(agent.structured_fact_answer(
+            self.question, self.evidence(), [{"tool": "query_database"}], REQUIRED_MIXED))
+        evidence = self.evidence()
+        evidence.pop("E2")
+        self.assertIsNone(agent.structured_fact_answer(
+            self.question, evidence, [], REQUIRED_MIXED))
+
+
+class ExtendedCompositionTests(unittest.IsolatedAsyncioTestCase):
+    # Synthetic values, titles, source locations and thresholds, deliberately
+    # different from the live evaluation baselines.
+    rank_question = (
+        "For elevated-risk and severe-risk sellers, show the top two sellers in each "
+        "group by eligible order count (report the count and risk class, not seller IDs). "
+        "Also explain the documented classification thresholds for both risk groups. "
+        "Cite the supporting documentation and tool results."
+    )
+    rank_required = {"get_top_sellers", "search_knowledge"}
+    document_question = (
+        "According to the KPI dictionary, what is the exact verified unfiltered "
+        "total processed transfer value in BRL? Explain whether it represents "
+        "Olist's earnings or margin and cite the source."
+    )
+
+    def ranked(self):
+        def passage(title, location, content):
+            return dict(PASSAGE_FIXTURE, title=title, location=f"Data record {location}",
+                        text=f"Measure: {title}\n" + content)
+        docs = [
+            passage("Elevated-Risk Sellers", 81,
+                    "Numerator: Sellers with class ELEVATED_RISK\n"
+                    "Eligible population: Eligible Sellers with late rate 4 % to under 9 %\n"
+                    "Limitations: Illustrative band"),
+            passage("Severe-Risk Sellers", 82,
+                    "Numerator: Sellers with class SEVERE_RISK\n"
+                    "Eligible population: Sellers with at least 45 eligible links and late rate at least 9 %\n"
+                    "Limitations: Illustrative screening choice"),
+            passage("Eligible Sellers", 83,
+                    "Eligible population: Sellers with at least 45 eligible links\n"
+                    "Verified baseline (unfiltered): 512"),
+        ]
+        evidence = {"E3": {"tool": "search_knowledge",
+                           "result": {"passages": docs, "measure_links": server.returned_measure_links(docs)}}}
+        for label, risk, counts in [("E5", "ELEVATED_RISK", [543, 237]),
+                                    ("E2", "SEVERE_RISK", [719, 501])]:
+            evidence[label] = {"tool": "get_top_sellers", "result": {
+                "risk_class": risk, "requested_limit": 2, "returned_records": 2,
+                "records": [
+                    {"risk_class": risk, "eligible_order_count": count,
+                     "seller_id": f"private_fixture_{i}"}
+                    for i, count in enumerate(counts)
+                ],
+            }}
+        return evidence
+
+    def documentary(self):
+        doc = dict(PASSAGE_FIXTURE, title="Total Processed Transfer Value (R$)",
+                   location="Data record 87",
+                   text="Measure: Total Processed Transfer Value (R$)\n"
+                        "Verified baseline (unfiltered): R$ 1,234.56\n"
+                        "Limitations: Processed transfers, not earnings or margin")
+        return {"E4": {"tool": "search_knowledge", "result": {"passages": [doc]}}}
+
+    async def test_rank_composition_cites_each_group_and_shared_rule_without_model(self):
+        with patch.object(agent, "call_ollama") as model:
+            answer = await agent.generate_answer(
+                self.rank_question, [], self.ranked(), [], self.rank_required)
+            model.assert_not_called()
+        for value in ("543", "237", "719", "501", "at least 45 eligible links",
+                      "4 % to under 9 %", "at least 9 %", "Illustrative band",
+                      "[E5]", "[E2]", "[E3]", "Data record 81", "Data record 82",
+                      "Data record 83"):
+            self.assertIn(value, answer)
+        self.assertNotIn("private_fixture", answer)
+        self.assertNotIn(agent.FALLBACK_MARKER, answer)
+
+    def test_rank_missing_or_duplicate_group_rejected(self):
+        for duplicate in (False, True):
+            evidence = self.ranked()
+            evidence.pop("E2")
+            if duplicate:
+                evidence["E1"] = copy.deepcopy(evidence["E5"])
+            self.assertIsNone(agent.structured_fact_answer(
+                self.rank_question, evidence, [], self.rank_required))
+
+    def test_rank_inconsistent_counts_or_limit_rejected(self):
+        for change in ({"requested_limit": 1}, {"returned_records": 3},
+                       {"records": [{"risk_class": "SEVERE_RISK", "eligible_order_count": 0},
+                                    {"risk_class": "SEVERE_RISK", "eligible_order_count": 100}]}):
+            evidence = self.ranked()
+            evidence["E2"]["result"].update(change)
+            self.assertIsNone(agent.structured_fact_answer(
+                self.rank_question, evidence, [], self.rank_required))
+
+    def test_rank_wrong_or_missing_dependency_rejected(self):
+        for missing in (True, False):
+            evidence = self.ranked()
+            data = evidence["E3"]["result"]
+            if missing:
+                data["passages"].pop()
+            else:
+                data["measure_links"][0]["referenced_eligible_population"] = "Incorrect"
+            self.assertIsNone(agent.structured_fact_answer(
+                self.rank_question, evidence, [], self.rank_required))
+
+    def test_rank_extra_request_or_ids_not_silently_ignored(self):
+        for question in (self.rank_question + " Also recommend a management action.",
+                         self.rank_question.replace("not seller IDs", "and seller IDs"),
+                         self.rank_question.replace("eligible order count", "late delivery rate")):
+            self.assertIsNone(agent.structured_fact_answer(
+                question, self.ranked(), [], self.rank_required))
+
+    async def test_document_value_and_limitation_without_model(self):
+        with patch.object(agent, "call_ollama") as model:
+            answer = await agent.generate_answer(
+                self.document_question, [], self.documentary(), [], {"search_knowledge"})
+            model.assert_not_called()
+        self.assertIn("R$ 1,234.56", answer)
+        self.assertIn("Processed transfers, not earnings or margin", answer)
+        self.assertIn("[E4]", answer)
+        self.assertIn("Data record 87", answer)
+        self.assertNotIn(agent.FALLBACK_MARKER, answer)
+
+    def test_document_baseline_without_interpretation(self):
+        answer = agent.structured_fact_answer(
+            "What is the verified unfiltered baseline of Total Processed Transfer Value in BRL?",
+            self.documentary(), [], {"search_knowledge"})
+        self.assertIn("R$ 1,234.56", answer)
+
+    def test_document_mismatched_limitation_and_extra_scope_rejected(self):
+        for question in (
+            self.document_question.replace("earnings or margin", "profit"),
+            self.document_question.replace("unfiltered", "2017"),
+            self.document_question + " Also compare with revenue.",
+            self.document_question.replace("in BRL", "in USD"),
+        ):
+            self.assertIsNone(agent.structured_fact_answer(
+                question, self.documentary(), [], {"search_knowledge"}))
+
+    def test_document_ambiguous_value_or_missing_limitation_rejected(self):
+        for extra in ("\nVerified baseline (unfiltered): R$ 999.00",
+                      "\nLimitations: None"):
+            evidence = self.documentary()
+            evidence["E4"]["result"]["passages"][0]["text"] += extra
+            self.assertIsNone(agent.structured_fact_answer(
+                self.document_question, evidence, [], {"search_knowledge"}))
+
+
 def main():
     print("=" * 60)
     print("OLIST MCP AGENT EVALUATION")
-    print("Version 0.1 - Deterministic Regression Tests")
-    print("Target: MCP agent V0.9.2")
+    print("Version 0.2.3 - Deterministic Regression Tests")
+    print("Target: MCP agent V0.9.3.3")
     print("All model and external data calls are simulated.")
     print("=" * 60)
     started = time.monotonic()

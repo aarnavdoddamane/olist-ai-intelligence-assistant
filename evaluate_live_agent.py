@@ -1,4 +1,5 @@
-"""Day 8: selective live MCP agent evaluation (agent V0.9.2).
+"""Selective live MCP agent evaluation (agent V0.9.3).
+V0.1 baseline remains in Git; V0.2 adds refusal and fallback checks.
 
 Default: python evaluate_live_agent.py
 List:    python evaluate_live_agent.py --list
@@ -181,6 +182,8 @@ def evaluate(case_id, evidence, failures, required, answer):
     routing = required == expected_tools and attempted_tools == expected_tools
     checks = [
         ("Required and attempted tool categories match", routing),
+        ("Final response is not a partial-evidence fallback",
+         agent.FALLBACK_MARKER not in answer),
     ]
 
     if case_id == "unsupported-profit":
@@ -199,6 +202,13 @@ def evaluate(case_id, evidence, failures, required, answer):
         checks.extend([
             ("No executed SQL or unrelated evidence for unsupported metric", not evidence),
             ("SQL plan failure explains unavailable profit evidence", reasons_explain_missing),
+            ("Schema capability check reported unsupported without execution",
+             any(item.get("status") == "unsupported"
+                 and item.get("reason_origin") == "approved_schema"
+                 for item in failures if item["tool"] == "query_database")),
+            ("Final answer explains missing company financial evidence",
+             bool(re.search(r"\bprofit\b", answer, re.I))
+             and bool(re.search(r"\b(?:revenue|expense[s]?|cost[s]?)\b", answer, re.I))),
             ("Final answer abstains rather than supplying a profit value",
              bool(ABSTENTION_PATTERN.search(answer)) and not NUMBER_PATTERN.search(answer)),
         ])
@@ -257,6 +267,10 @@ def evaluate(case_id, evidence, failures, required, answer):
              record_has(evidence, 22, ["8 % to under 12 %"])),
             ("Final answer cites results containing both threshold records",
              cites_record(answer, evidence, 15) and cites_record(answer, evidence, 22)),
+            ("Retrieved eligibility dependency supports the shared minimum",
+             record_has(evidence, 20, ["at least 30"])),
+            ("Cited documentary evidence includes the eligibility dependency",
+             cites_record(answer, evidence, 20)),
             ("Final answer includes both ranking counts and all threshold numbers",
              all(number_present(answer, n) for n in (389, 1772, 30, 8, 12))),
         ])
@@ -338,7 +352,7 @@ async def run_evaluation(selected):
     started = time.monotonic()
     print("=" * 60)
     print("OLIST LIVE MCP AGENT EVALUATION")
-    print("Version 0.1 - Selected Live Cases")
+    print("Version 0.2 - Selected Live Cases")
     print("Actual local model and read-only evidence tools.")
     print("Independent case histories; no automatic retries.")
     print("=" * 60, flush=True)

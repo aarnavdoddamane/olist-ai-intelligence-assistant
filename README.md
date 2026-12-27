@@ -1,14 +1,14 @@
 # Olist AI Intelligence Assistant
 
-**Current application:** Version 0.9.2 - Scope-Validated MCP Agent
+**Current application:** Version 0.9.3.3 - Extended Structured Evidence Composition
 
 **Retrieval engines:** Keyword retrieval V0.5; semantic retrieval V0.1; experimental hybrid retrieval V0.1
 
 **SQL components:** Read-only schema inspector V0.1; restricted SQL engine V0.1; Text-to-SQL V0.1.1
 
-**MCP integration:** Local four-tool baseline (V0.9); advanced five-tool server V0.3.1 with the V0.9.2 agent; Python MCP SDK 2.4.1 (observed local environment)
+**MCP integration:** Local four-tool baseline (V0.9); advanced five-tool server V0.3.3 with the V0.9.3.3 agent; Python MCP SDK 2.4.1 (observed local environment)
 
-**Evaluation:** V0.1 deterministic regression, actual reference evidence and selected live MCP agent evaluation; 26/26 regression tests, 12/12 reference test methods and 3/5 selected live cases passed their automated checks. Manual review identified additional answer-quality limitations.
+**Evaluation:** V0.2.3 deterministic regression (63/63 passed); V0.1 actual-reference evidence (12/12 passed during reliability work); V0.2 selective live evaluation. All five benchmark cases have a passing latest observed result across successive versions, including both targeted V0.9.3.3 live cases. This is not a full five-case rerun of V0.9.3.3 or an overall accuracy estimate.
 
 **Development status:** Local, read-only learning prototype
 
@@ -199,7 +199,7 @@ external embedding service is required.
 The current implementation does not require a paid external
 AI API or a cloud-hosted language model.
 
-## System Architecture (Version 0.9.2)
+## System Architecture (Version 0.9.3.3)
 
 ```mermaid
 flowchart TD
@@ -216,8 +216,12 @@ flowchart TD
     Q --> V[Targeted scope validation and restricted execution]
     V --> D
     C --> E[Current-turn evidence register]
-    E --> G[SQL fast path or grounded Qwen answer]
-    G --> H[Structural citation validation]
+    E --> G{Complete supported structured request?}
+    G -->|Yes| J[Deterministic evidence composition or SQL fast path]
+    G -->|No| L[Grounded Qwen synthesis]
+    J --> H[Current-turn citation validation]
+    L --> H
+    H --> I[Validated response or marked evidence fallback]
 ```
 
 MCP is the transport and tool-discovery layer, not a replacement for
@@ -259,9 +263,23 @@ question to 500 characters. The semantic index is built lazily on
 the first advanced document search. Evidence labels such as E1 and E2
 identify MCP tool results; each retrieved document can also be
 identified by its filename and record/line location. Citation
-validation checks label existence and required tool categories, not
-claim-level factual entailment. Unsupported or rejected SQL plans
-do not become executed database evidence.
+validation checks label existence, exact referenced locations where
+supplied, and required evidence coverage, not unrestricted
+claim-level factual entailment. Each requested ranking result must
+be cited. Unsupported or rejected SQL plans do not become executed
+database evidence. The server checks recognized unavailable company
+financial measures against the approved schema before generating
+or executing SQL.
+
+The document selection step prioritizes uniquely matched catalogue
+titles and follows explicit numerator, denominator and eligible
+population references within the validated passage budget.
+For selected complete factual requests, the host assembles an
+answer directly from current-turn evidence instead of invoking the
+LLM again. Scope, data shape, dependencies and citations must pass
+the applicable renderer's checks. Unsupported wording, ambiguous
+or incomplete evidence and broader interpretation requests do not
+qualify for those structured composition paths.
 
 The V0.8, V0.9 and earlier agents remain runnable as separate
 development baselines.
@@ -475,11 +493,11 @@ olist-ai-intelligence-assistant/
 | olist_mcp_server.py | Local four-tool MCP server using existing read-only analytics and lexical retrieval |
 | olist_mcp_client.py | Independent MCP discovery, invocation and argument-validation smoke tests |
 | ask_olist_agent_mcp.py | V0.9 model-driven four-tool MCP agent |
-| olist_mcp_server_advanced.py | V0.3.1 five-tool MCP server with advanced RAG, focused Text-to-SQL and scoped validation |
-| ask_olist_agent_mcp_advanced.py | V0.9.2 agent orchestration, per-clause evidence routing, citation checks and bounded tool calls |
-| evaluate_mcp_agent.py | V0.1 deterministic regression suite for the V0.9.2 MCP agent using controlled fixtures and mocks |
+| olist_mcp_server_advanced.py | V0.3.3 five-tool MCP server with advanced RAG, named KPI and dependency coverage, schema capability checks, focused Text-to-SQL and scoped validation |
+| ask_olist_agent_mcp_advanced.py | V0.9.3.3 orchestration, per-clause routing, bounded tool calls, citation checks, structured factual composition and explicitly marked partial-evidence fallback |
+| evaluate_mcp_agent.py | V0.2.3 deterministic regression suite for the V0.9.3.3 MCP agent using controlled fixtures and mocks |
 | evaluate_reference_evidence.py | V0.1 checks actual read-only SQLite values, seller exports, KPI definitions and selected keyword retrieval |
-| evaluate_live_agent.py | V0.1 selectable live evaluation cases using the existing MCP client, Ollama model and authorized reference data |
+| evaluate_live_agent.py | V0.2 selectable live evaluation with stricter evidence coverage, citation and unsupported-data checks; actual MCP, Ollama and authorized reference data |
 | requirements.txt | Records Python dependencies |
 | .gitignore | Excludes unnecessary and sensitive local files from Git tracking |
 | README.md | Documents the project |
@@ -978,6 +996,91 @@ targeted correction, then use measured latency to evaluate caching
 and model-call reductions. Preserve the baseline; do not silently
 rewrite failed test expectations to claim improved accuracy.
 
+### Reliability hardening and structured evidence composition (Day 9)
+
+The Day 8 evaluation exposed a distinction between correct tool results
+and a correct, complete final answer. The next iterations address that
+failure mode without changing the original BI2 files or weakening
+the live evaluator.
+
+| Application version | Change | Observed deterministic result |
+|---|---|---:|
+| V0.9.2 | Initial evaluation baseline | 26/26 |
+| V0.9.3 | Citation normalization and required evidence coverage, explicit schema capability rejection, bounded evidence fallback | 40/40 |
+| V0.9.3.1 | Exact named KPI retrieval and explicit measure dependencies | 44/44 |
+| V0.9.3.2 | Structured composition for a validated distinct status count and/or named measure reference | 54/54 |
+| V0.9.3.3 | Extended structured composition for documented risk rankings and named unfiltered KPI baselines/limitations | 63/63 |
+
+The latest deterministic suite (V0.2.3) passed all 63 methods on
+the local Windows environment in 0.338 seconds (reported elapsed
+time). The actual reference suite was rerun during V0.9.3
+development: 12/12 methods passed in 2.045 seconds. Reference
+calculations and model/tool fixtures are separate from live
+model accuracy. The unchanged V0.2 live evaluator rejects a
+partial-evidence fallback as an incomplete answer even if the
+underlying evidence contains all expected values.
+
+Structured composition currently covers narrow request families:
+
+- A requested unfiltered distinct order count with the recognized
+  status-only SQL shape and an untruncated scalar result.
+- An explicit numerator or denominator lookup with a unique
+  returned catalogue relationship and the referenced measure's
+  baseline and population; optionally paired with the supported
+  distinct-order count.
+- An explicit per-risk-group top-N association-count ranking with
+  documented thresholds, without IDs, when each requested group's
+  ranking and any shared eligibility dependency are returned and
+  consistent.
+- A uniquely named verified unfiltered KPI baseline, optionally
+  accompanied by an explicit documented negative interpretation
+  (for example, recorded payments are not revenue or margin).
+
+These paths use recognized question wording and validated current-turn
+tool payloads. They do not embed historical counts, monetary values,
+threshold values or fixed source locations in the renderer. They
+are not general natural-language understanding or automatic
+proof of business semantics. When no complete supported structured
+route applies, the existing grounded model synthesis and citation
+checks remain in use. Rejected synthesis can display clearly
+marked partial evidence, but is not counted as a complete answer.
+
+#### Latest observed live outcomes across iterations
+
+| Case | Latest passing version observed | Result | Qualification |
+|---|---|---|---|
+| sql-canceled-count | V0.9.2 | PASS | Previously validated SQL-only fast path; not rerun in V0.9.3.3 |
+| unsupported-profit | V0.9.3 | PASS | Schema-backed insufficient-evidence explanation; no SQL executed |
+| mixed-eligible-share | V0.9.3.2 | PASS | Correct SQL count, named denominator and eligible-seller baseline; structured composition |
+| mixed-risk-thresholds | V0.9.3.3 | PASS | All 11 checks; both ranking sources and shared eligibility plus both thresholds cited |
+| document-payment | V0.9.3.3 | PASS | All eight checks; exact unfiltered payment value and documented non-revenue/non-margin interpretation, without the earlier unsupported accounting explanation |
+
+The two V0.9.3.3 cases ran sequentially in one MCP connection.
+Both passed all defined checks, with no second synthesis model call.
+Total startup-inclusive elapsed time for the two cases was 122.09 s.
+All five cases now have a passing latest observed result across
+successive application revisions, but the complete five-case suite
+has not been rerun in a single V0.9.3.3 session.
+
+| Case and timing (seconds) | Earlier observed run | V0.9.3.3 run |
+|---|---:|---:|
+| mixed-risk-thresholds: answer stage | 131.29 | 0.00 (rounded) |
+| mixed-risk-thresholds: case wall time | 204.87 (FAIL, V0.9.3.2) | 72.93 (PASS) |
+| document-payment: answer stage | 70.93 | 0.00 (rounded) |
+| document-payment: case wall time | 137.69 (PASS with manual wording concern, V0.9.2) | 47.91 (PASS) |
+
+These are single-run development observations (approximately 64%
+and 65% reductions in case wall time for the compared cases).
+The newer payment case reused the server after the preceding
+risk case; warm index/model state, question planning and retrieval
+variability prevent attributing the entire wall-time change to the
+renderer or treating the measurements as controlled benchmark
+averages. The removed synthesis call is the architectural change.
+Planning and evidence collection still took 72.92 and 47.91 seconds,
+respectively. Further performance work should target those stages
+with measured cache invalidation and routing/reformulation
+improvements, rather than weakening verification.
+
 ## Example Business Questions
 
 - How many sellers are classified as high risk?
@@ -1225,7 +1328,7 @@ to be started as an interactive assistant.
 python ask_olist_agent_mcp.py
 ```
 
-### Run the Latest Scope-Validated MCP Agent (Version 0.9.2)
+### Run the Latest Structured Evidence MCP Agent (Version 0.9.3.3)
 
 ```powershell
 python ask_olist_agent_mcp_advanced.py
@@ -1289,7 +1392,9 @@ python evaluate_mcp_agent.py
 Uses the existing project environment and simulated tool/model
 responses; no live Ollama call, MCP connection or reference-data
 read is required by these checks. The output distinguishes passed
-test methods, failures, errors and skipped tests.
+test methods, failures, errors and skipped tests. The V0.2.3 suite
+contains 63 deterministic test methods, including synthetic values
+and alternate measure/group names for the structured renderers.
 
 ### Verify Actual Reference Evidence
 
@@ -1313,8 +1418,10 @@ python evaluate_live_agent.py --case document-payment
 python evaluate_live_agent.py --case mixed-eligible-share
 python evaluate_live_agent.py --case unsupported-profit
 python evaluate_live_agent.py --case mixed-risk-thresholds
+python evaluate_live_agent.py --case mixed-risk-thresholds --case document-payment
 ```
 
+Repeat the case flag to run selected cases in one connection.
 The live evaluator requires the same environment, models and
 authorized reference files as the advanced agent. The default runs
 only the SQL canceled-count case. The optional `--all` runs all
@@ -1345,6 +1452,9 @@ Safety measures include:
 - Limits on the number of returned seller records.
 - Limits on agent execution rounds and knowledge passage counts.
 - Current-turn evidence references and structural citation checks.
+- Exact named KPI and documented dependency resolution within the evidence budget.
+- Explicit schema-backed rejection of recognized unavailable company financial measures.
+- Narrow structured answer paths with scope and evidence checks, and marked partial-evidence fallback when synthesis cannot be validated.
 - Instructions to treat retrieved text as evidence, not commands.
 - Exclusion rules for datasets, databases and virtual environments.
 - Local AI inference through Ollama.
@@ -1479,9 +1589,26 @@ should not be committed. Check staged changes before publishing.
 - Manual review found additional incorrect or incomplete interpretations in otherwise passing live cases.
 - Used the measured baseline to prioritize answer synthesis, evidence/citation quality, unsupported-data handling and later performance optimization.
 
+### Version 0.9.3 through 0.9.3.3 - Reliability Hardening (Day 9)
+
+- Added stricter current-turn citation and source-location validation,
+  explicit unsupported-financial-metric capability checks, and
+  honest partial-evidence fallback.
+- Prioritized exact named measures and followed documented
+  dependencies to preserve primary results and population coverage.
+- Separated narrow factual evidence composition from open-ended LLM
+  interpretation, retaining the existing restricted tools.
+- Expanded deterministic tests from 26 to 63; the latest local
+  run passed all 63. Actual-reference rerun: 12/12 passed.
+- Resolved the previously failing unsupported-profit and mixed
+  eligible-share cases over successive versions.
+- V0.9.3.3 live ranking/threshold and payment cases passed every
+  defined check; both recorded 0.00 s answer-stage time at displayed
+  precision. The full five-case latest-version rerun remains open.
+
 ## Current Development Status
 
-Version 0.9.2 - Local MCP-enabled learning prototype integrating restricted Text-to-SQL, seller analytics, advanced retrieval and source-aware answers. The earlier corrected mixed-query regression passed. The first automated evaluation baseline is now recorded; the live tests and manual review expose unresolved answer-generation and evidence-handling weaknesses.
+Version 0.9.3.3 - Local MCP-enabled learning prototype integrating restricted Text-to-SQL, seller analytics, advanced retrieval, citation validation and narrow structured evidence composition. The reliability milestone has passed its 63 deterministic tests and both targeted live checks; broader live testing, performance optimization and application UI remain open.
 
 | Capability | Status |
 |---|---|
@@ -1503,13 +1630,14 @@ Version 0.9.2 - Local MCP-enabled learning prototype integrating restricted Text
 | Document structure validation | Implemented |
 | Evidence-reference validation | Implemented (structural checks) |
 | Automated retrieval regression tests | Implemented (8/8 defined cases passed) |
-| End-to-end answer and tool evaluation | Baseline implemented; 26/26 deterministic, 12/12 actual-reference test methods and 3/5 selected live cases passed automated checks; semantic weaknesses remain |
+| End-to-end answer and tool evaluation | 63/63 deterministic; 12/12 actual reference during V0.9.3; both targeted V0.9.3.3 live cases pass; five latest observed passes across versions, not a single full rerun |
+| Structured evidence composition | Implemented for selected factual requests; model fallback for other wording/interpretation |
 | Vector embeddings and semantic retrieval | Implemented (49 passages indexed) |
 | Comparative retrieval evaluation | Implemented (11 answerable cases; semantic complete evidence@3: 10/11) |
 | Hybrid retrieval (RRF) | Implemented and evaluated; experimental, not default |
 | Model-assisted query reformulation | Implemented with original-question preservation |
-| Documented measure-dependency retrieval | Implemented; multi-topic coverage remains incomplete |
-| Performance optimization | Partial; lazy index and SQL-only fast path |
+| Documented measure-dependency retrieval | Exact named measures and explicit dependencies prioritized; multi-topic coverage remains bounded |
+| Performance optimization | Partial; lazy index, SQL fast path and narrow deterministic composition; persistent caching and controlled latency benchmarks planned |
 | Model Context Protocol integration | Implemented locally; four-tool client six checks passed, five-tool advanced agent live mixed regression passed |
 | Graphical user interface | Planned |
 | Business workflow automation | Planned |
@@ -1524,12 +1652,12 @@ Version 0.9.2 - Local MCP-enabled learning prototype integrating restricted Text
 - The agent does not yet support unrestricted dataset exploration.
 - Keyword-based retrieval can miss relevant passages or return unrelated text, especially for paraphrases or unsupported questions.
 - Routing requirements cover selected question patterns, not every possible business intent.
-- A valid citation does not guarantee that the cited passage supports every claim; numbers may be omitted and interpretations may be incorrect. The live payment case passed its automated checks but introduced an incorrect accounting explanation. A separate mixed case retrieved all expected evidence but failed final citation validation.
-- Unsupported-data abstention can prevent an invented answer while still failing to verify the required source or explain the missing metric. The first evaluation suite intentionally scores these stricter requirements; future tests should report them separately.
-- The eight-case retrieval regression suite, 11-case comparative retrieval benchmark, 38 regression/reference test methods and five selected live cases are development tests, not statistically representative evaluations of AI answer quality. Synthetic checks, reference correctness and live answer quality measure different layers.
+- A valid citation does not guarantee that the cited passage supports every claim. Day 8 exposed incorrect accounting wording and rejected synthesis despite correct evidence. V0.9.3.3 resolves the tested payment and ranking wording using narrow structured paths, not general factual entailment validation.
+- Recognized unavailable company financial metrics receive a schema-backed explanation without executing proxy SQL; coverage for other unsupported requests is not exhaustive.
+- The eight-case retrieval regression suite, 11-case comparative retrieval benchmark, 63 deterministic and 12 actual-reference test methods, and five selected live cases are development tests, not statistically representative evaluations of AI answer quality. Synthetic checks, reference correctness and live answer quality measure different layers.
 - Semantic search can return unrelated results for unsupported questions; high similarity is not evidence of answerability.
 - Model-assisted query reformulation can drift, and the fixed evidence budget can omit sources needed for compound questions.
-- The advanced agent returned incomplete moderate-risk threshold information in a combined live test despite correctly executed ranking tools.
+- Fixed passage budgets and restricted structured-request grammar can still miss evidence or route paraphrases to normal LLM synthesis. The latest targeted risk test includes the shared minimum and both bands; other questions require independent evaluation.
 - Earlier advanced agents build embeddings at startup; V0.8 and the advanced MCP server build them on first document search and reuse them in memory. Model calls remain slow on the observed hardware; comprehensive end-to-end performance benchmarking is pending.
 - The copied documentation can contain historical limitations or unverified live Power BI results; it must not be interpreted as a current production-system status.
 - The local model can have latency and context limitations. Some code-editor warnings remain unreviewed.
@@ -1570,12 +1698,13 @@ investigation capabilities.
 
 ### AI Evaluation
 
-Continue from the observed 3/5 selected live case baseline. Improve
-answer synthesis and citation validation, distinguish safe abstention
-from evidence-backed unsupported responses, check complete requested
-business rules and claim-level support, and selectively rerun affected
-regressions. Add unseen cases and broaden semantic coverage before
-claiming reliability. Retain the 26 regression and 12 reference checks.
+Preserve the Day 8 baseline and Day 9 reliability results. Rerun
+all five cases together before the final release, add unseen
+paraphrases and compound questions, broaden semantic and claim-level
+review, and stress-test missing or ambiguous evidence. Continue
+separating safe abstention, evidence coverage, answer completeness
+and business semantics. Retain the 63 deterministic and 12 actual
+reference test methods and extend them when features change.
 
 ### Model Context Protocol (MCP)
 

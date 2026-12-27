@@ -1,4 +1,4 @@
-"""Local MCP server V0.3.1: restricted analytics, advanced retrieval and Text-to-SQL.
+"""Local MCP server V0.3.3: restricted analytics, advanced retrieval and Text-to-SQL.
 
 Run through a local stdio client. The earlier four-tool server remains unchanged.
 No unrestricted SQL, filesystem access or write tools are exposed.
@@ -43,6 +43,205 @@ semantic_index = None
 schema_catalogue = None
 
 
+def add_population_dependency(ranked, catalogue, limit):
+    """Follow a unique exact measure title in an eligibility definition.
+
+    Keep the leading direct results. Use the last slot for a referenced
+    population only when no such population is already returned.
+    No fixed record numbers, risk thresholds or metric values are embedded.
+    """
+    chosen = list(ranked[:limit])
+    if limit < 3 or len(chosen) < 2:
+        return chosen
+    by_title = {}
+    for passage in catalogue:
+        title = passage.get("title", "").strip().casefold()
+        if title:
+            by_title.setdefault(title, []).append(passage)
+    selected_keys = {(p.get("source"), p.get("location")) for _, p in chosen}
+    # Preserve a dependency previously selected by the denominator/numerator logic.
+    if len(chosen) >= limit and chosen[-1][0].startswith("Referenced measure"):
+        return chosen
+    for _, passage in chosen[:2]:
+        for line in passage.get("text", "").splitlines():
+            field, sep, value = line.partition(":")
+            if not sep or field.strip().casefold() != "eligible population":
+                continue
+            value = value.strip().casefold()
+            for title in sorted(by_title, key=len, reverse=True):
+                if not (value == title or value.startswith(title + " with ")
+                        or value.startswith(title + " having ")):
+                    continue
+                matches = by_title[title]
+                if len(matches) != 1:
+                    continue
+                dependency = matches[0]
+                key = (dependency.get("source"), dependency.get("location"))
+                if key in selected_keys:
+                    continue
+                item = ("Referenced measure (Eligible population)", dependency)
+                if len(chosen) < limit:
+                    chosen.append(item)
+                else:
+                    chosen[-1] = item
+                return chosen
+    return chosen
+
+
+def document_key(passage):
+    return passage.get("source"), passage.get("location")
+
+
+def document_fields(passage):
+    fields = {}
+    for line in passage.get("text", "").splitlines():
+        field, sep, value = line.partition(":")
+        if sep:
+            fields[field.strip().casefold()] = value.strip()
+    return fields
+
+
+def title_phrase(text):
+    return " ".join(re.findall(r"[a-z0-9]+", text.casefold()))
+
+
+def unique_titles(catalogue):
+    by_title = {}
+    for passage in catalogue:
+        title = passage.get("title", "").strip().casefold()
+        if title:
+            by_title.setdefault(title, []).append(passage)
+    return {title: rows[0] for title, rows in by_title.items()
+            if len(rows) == 1}
+
+
+def exact_named_measures(focus, original, catalogue):
+    """Match complete normalized multiword titles, not individual keywords.
+
+    Use the original as well as the focused question so the model cannot
+    accidentally displace the named measure through reformulation. Drop a
+    shorter match contained in a longer named measure (e.g. its denominator
+    title inside the complete ratio title). Only uniquely named records.
+    """
+    questions = [f" {title_phrase(text)} " for text in (original, focus)]
+    matches = []
+    normalized_titles = {}
+    for passage in unique_titles(catalogue).values():
+        phrase = title_phrase(passage.get("title", ""))
+        if len(phrase.split()) >= 2:
+            normalized_titles.setdefault(phrase, []).append(passage)
+    for phrase, entries in normalized_titles.items():
+        if len(entries) != 1:
+            continue
+        if any(f" {phrase} " in question for question in questions):
+            matches.append((phrase, entries[0]))
+    matches.sort(key=lambda item: (-len(item[0].split()), -len(item[0]), item[0]))
+    selected = []
+    for phrase, passage in matches:
+        if any(f" {phrase} " in f" {longer} " for longer, _ in selected):
+            continue
+        selected.append((phrase, passage))
+    return [("Exact named measure", passage) for _, passage in selected]
+
+
+def referenced_measure(passage, field, titles):
+    """Resolve exact named KPI relationships, not guessed text similarity."""
+    value = document_fields(passage).get(field.casefold(), "").casefold()
+    if field != "Eligible population":
+        return titles.get(value)
+    # Documented eligibility sometimes names another measure in a phrase.
+    for title in sorted(titles, key=len, reverse=True):
+        if (value == title or value.startswith(title + " with ")
+                or value.startswith(title + " having ")):
+            return titles[title]
+    return None
+
+
+def select_document_evidence(ranked, catalogue, focus, original, limit):
+    """Reserve a bounded slot for a referenced definition if available.
+
+    Exact named KPIs precede relevance-ranked passages. Retain up to two
+    primary results; resolve dependencies by exact catalogue title. When
+    three distinct primary titles were explicitly named, preserve them
+    rather than silently dropping a requested measure. The server never
+    exceeds the caller's validated passage limit.
+    """
+    exact = exact_named_measures(focus, original, catalogue)
+    candidates, seen = [], set()
+    for method, passage in exact + list(ranked):
+        key = document_key(passage)
+        if key not in seen:
+            candidates.append((method, passage))
+            seen.add(key)
+    if not candidates or limit <= 1:
+        return candidates[:limit]
+    primary_count = min(limit, max(min(2, limit - 1), len(exact)))
+    # With no exact title, direct limit=2 preserves two ranked passages.
+    if limit == 2 and not exact:
+        primary_count = 2
+    titles = unique_titles(catalogue)
+    # When a unique explicitly named measure refers to a requested
+    # numerator/denominator, place its definition immediately next to it,
+    # ahead of unrelated relevance matches. Resolve only exact references.
+    requested_fields = [
+        field for field in ("Denominator", "Numerator")
+        if re.search(r"\b" + field.casefold() + r"s?\b",
+                     f"{original} {focus}".casefold())
+    ]
+    if len(exact) == 1 and any(
+        referenced_measure(exact[0][1], field, titles) is not None
+        for field in requested_fields
+    ):
+        primary_count = 1
+    primary = candidates[:primary_count]
+    chosen = list(primary)
+    seen = {document_key(p) for _, p in chosen}
+    fields = requested_fields + [
+        field for field in ("Denominator", "Numerator", "Eligible population")
+        if field not in requested_fields
+    ]
+    for field in fields:
+        for _, passage in primary:
+            if len(chosen) >= limit:
+                return chosen
+            dependency = referenced_measure(passage, field, titles)
+            if dependency is None or document_key(dependency) in seen:
+                continue
+            chosen.append((f"Referenced measure ({field})", dependency))
+            seen.add(document_key(dependency))
+    for method, passage in candidates[primary_count:]:
+        if len(chosen) >= limit:
+            break
+        if document_key(passage) not in seen:
+            chosen.append((method, passage))
+            seen.add(document_key(passage))
+    return chosen
+
+
+def returned_measure_links(passages):
+    """Describe only exact relationships between passages actually returned."""
+    titles = unique_titles(passages)
+    links = []
+    for passage in passages:
+        for field in ("Denominator", "Numerator", "Eligible population"):
+            target = referenced_measure(passage, field, titles)
+            if target is None or document_key(target) == document_key(passage):
+                continue
+            fields = document_fields(target)
+            links.append({
+                "measure": passage.get("title", ""),
+                "measure_source": passage.get("source"),
+                "measure_location": passage.get("location"),
+                "relationship": field,
+                "referenced_measure": target.get("title", ""),
+                "referenced_source": target.get("source"),
+                "referenced_location": target.get("location"),
+                "referenced_eligible_population": fields.get("eligible population"),
+                "referenced_verified_baseline_unfiltered": fields.get("verified baseline (unfiltered)"),
+            })
+    return links
+
+
 @mcp.tool()
 def search_knowledge(
     query: SearchQuery,
@@ -85,7 +284,9 @@ def search_knowledge(
                     "text": passage["text"],
                     "method": method,
                 }
-                for method, passage in ranked[:limit]
+                for method, passage in select_document_evidence(
+                    ranked, knowledge, focus, original, limit
+                )
             ]
             retrieval_method = "advanced_semantic_and_keyword"
             note = "Ranked documentary passages; relevance is not proof of answerability."
@@ -97,9 +298,24 @@ def search_knowledge(
             # Keep document access available when the embedding/reformulation
             # stack fails. Never describe a fallback as successful semantic RAG.
             print(f"[MCP RETRIEVAL FALLBACK] {type(error).__name__}")
-            passages = retrieve_passages(
-                focus, limit=limit, passages=knowledge
-            )
+            ranked = [
+                ("Focused keyword fallback", passage)
+                for passage in retrieve_passages(
+                    focus, limit=limit, passages=knowledge
+                )
+            ]
+            passages = [
+                {
+                    "source": passage["source"],
+                    "location": passage["location"],
+                    "title": passage.get("title", ""),
+                    "text": passage["text"],
+                    "method": method,
+                }
+                for method, passage in select_document_evidence(
+                    ranked, knowledge, focus, original, limit
+                )
+            ]
             retrieval_method = "keyword_fallback"
             note = (
                 "Advanced retrieval failed. Focused keyword results only; "
@@ -108,9 +324,11 @@ def search_knowledge(
 
     return {
         "query": focus,
+        "requested_limit": limit,
         "retrieval_method": retrieval_method,
         "returned_passages": len(passages),
         "passages": passages,
+        "measure_links": returned_measure_links(passages),
         "interpretation_limit": note,
     }
 
@@ -160,6 +378,41 @@ def has_unrequested_timestamp_reference(question, sql):
     ))
 
 
+def unsupported_financial_scope(question):
+    """Narrow capability guard for explicit absent company financial metrics.
+
+    This is based on the approved historical schema (no company financial
+    statements, operating expenses or budgets). It is not a general intent
+    classifier. Ignore explicit exclusion/contrast clauses so recorded-payment
+    requests are not mistaken for requests to calculate company profit.
+    """
+    primary = re.split(r"[?!;\n]|\.\s+", question, maxsplit=1)[0].casefold()
+    primary = re.split(
+        r"\b(?:rather than|instead of|not (?:company |olist(?:'s)? )?|"
+        r"without (?:using |calculating |estimating )?)\b", primary, maxsplit=1
+    )[0]
+    if not re.search(
+        r"\b(?:how much|how many|what|calculate|compute|show|give|"
+        r"report|estimate|determine|find|compare|total|amount)\b", primary
+    ):
+        return None
+
+    if re.search(r"\b(?:marketing|advertising|corporate|operating)\s+budgets?\b", primary):
+        return "The approved SQLite schema does not contain company budget records."
+    if re.search(r"\b(?:profit(?:s|ability)?|net income|earnings|(?:profit|gross|net|operating)\s+margin)\b", primary):
+        return (
+            "The approved SQLite schema does not contain company revenue and "
+            "expense records sufficient to establish profit or profit margin. "
+            "Recorded customer payments are not a substitute."
+        )
+    if re.search(r"\b(?:company|olist(?:'s)?|marketplace(?:'s)?|annual|net|gross|operating)\s+revenue\b", primary):
+        return (
+            "The approved SQLite schema does not contain company revenue records. "
+            "Recorded customer payments are not company revenue."
+        )
+    return None
+
+
 def sql_scope_prompt(focus, retry=False):
     """Use only the focused analytical request; never blend document topics."""
     suffix = (
@@ -205,6 +458,17 @@ def query_database(
     with advanced_lock, redirect_stdout(sys.stderr):
         if schema_catalogue is None:
             schema_catalogue = build_schema_catalogue()
+
+        # Validate the approved schema before reporting an explicit absence
+        # of company financial records; no SQL plan or proxy computation.
+        limitation = unsupported_financial_scope(focus)
+        if limitation:
+            return {
+                "status": "unsupported",
+                "reason": limitation,
+                "reason_origin": "approved_schema",
+                "sql_generation_seconds": 0.0,
+            }
 
         # Focused SQL question only: documentation clauses are not part of
         # the calculation. The client preserves a single SQL-only request
