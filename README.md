@@ -1,8 +1,10 @@
 # Olist AI Intelligence Assistant
 
-**Current application:** Version 0.7.1 - Context-Preserving Multi-Tool RAG Agent
+**Current application:** Version 0.8 - Integrated RAG and Text-to-SQL Agent
 
 **Retrieval engines:** Keyword retrieval V0.5; semantic retrieval V0.1; experimental hybrid retrieval V0.1
+
+**SQL components:** Read-only schema inspector V0.1; restricted SQL engine V0.1; Text-to-SQL V0.1.1
 
 **Development status:** Local, read-only learning prototype
 
@@ -16,8 +18,8 @@ The project extends an existing Business Intelligence 2 (BI2)
 academic project by incorporating Python, local Large Language
 Models (LLMs), conversational AI, analytical tool calling,
 Retrieval-Augmented Generation (RAG), local text embeddings, semantic
-search, model-assisted query reformulation and controlled multi-step
-agent workflows.
+search, model-assisted query reformulation, controlled multi-step
+agent workflows and restricted natural-language-to-SQL analytics.
 
 The objective is to transform verified business data into
 accessible, actionable management insights through natural-language
@@ -50,6 +52,8 @@ verified analytical results and receive management recommendations.
 - Evaluate retrieval behaviour through automated regression tests.
 - Compare lexical, semantic and hybrid retrieval against the same source-retrieval benchmark.
 - Improve retrieval of business-language paraphrases through context-preserving query reformulation.
+- Generate and execute restricted read-only SQL from natural-language questions.
+- Combine executed database results with documented KPI definitions.
 - Reduce unsupported AI-generated conclusions.
 - Establish a foundation for enterprise AI applications.
 
@@ -58,7 +62,7 @@ verified analytical results and receive management recommendations.
 The project uses processed seller delivery performance data
 derived from the Brazilian E-Commerce Public Dataset by Olist.
 
-The current application uses the following processed CSV file:
+The seller analytics tools use the following processed CSV file:
 
 `bi2_seller_delivery_performance.csv`
 
@@ -81,6 +85,15 @@ Neither document is included in this repository. The reference
 folder is read-only from the application's perspective. Its
 documentation reflects the copied project revision and is not
 a live connection to Power BI, KNIME or the original submission.
+
+The Text-to-SQL components additionally access a separate reference
+copy of the historical SQLite database, `Olist_BI2_Database.db`.
+The schema inspector discovered nine tables and 52 columns. Eight
+tables are approved for limited analytical querying; geolocation
+and selected sensitive or free-text fields are excluded. Most columns
+have no declared type and no foreign keys are declared. Business
+relationships and aggregation grain therefore require independent
+validation. This database is not included in the repository.
 
 Data reuse and redistribution remain subject to the applicable
 dataset permissions and university coursework requirements.
@@ -139,6 +152,7 @@ missing records or poor seller performance.
 | Python CSV module | Reading structured data and KPI documentation with explicit CSV quoting |
 | Python standard library (math, re, io) | Text normalization, relevance scoring and CSV parsing |
 | Pathlib | Managing local file paths |
+| SQLite and Python sqlite3 | Read-only relational schema inspection, SQL authorization and query execution |
 | Requests | Communicating with the local AI API |
 | JSON | Structured data exchange |
 | Ollama | Running the AI model locally |
@@ -175,7 +189,55 @@ external embedding service is required.
 The current implementation does not require a paid external
 AI API or a cloud-hosted language model.
 
-## System Architecture (Version 0.7.1)
+## System Architecture (Version 0.8)
+
+```text
+Natural-language question + recent conversational context
+                         |
+                  Local Qwen planner
+                         |
+          Tool allowlist and evidence requirements
+             /             |               \
+            v              v                v
+    get_top_sellers   search_knowledge   query_database
+     Seller CSV       Lazy local index   Focused SQL question
+         |            Advanced RAG         |
+         |                |           Schema-aware SQL plan
+         |                |           Targeted calendar-date checks
+         |                |           Restricted read-only execution
+         v                v                 v
+        [T]              [S]               [Q]
+             \            |              /
+               Current-turn evidence register
+                         + [DATA] seller metrics
+                           |
+                   SQL-only fast path OR
+                  Grounded model synthesis
+                           |
+                 Structural citation checks
+                           |
+                    Answer with evidence
+```
+
+The V0.8 agent retains the earlier seller analytics and document
+retrieval modules. It adds a natural-language database tool whose
+SQL is generated using an approved schema catalogue and executed
+through a separate restricted engine. The model cannot directly
+execute arbitrary database commands. The original question is
+preserved alongside the focused SQL subquestion where length permits.
+
+For a simple database-only request, the agent can display the actual
+SQL result directly without a further answer-generation model call.
+For mixed questions, the answer can combine SQL evidence (`Q1`),
+document passages (`S1`), seller-tool results (`T1`) and aggregate
+seller metrics (`DATA`). The local semantic index is built on the first
+document search, not on application startup. Conversation history is
+temporary. Planning is limited to four rounds, four distinct tool
+calls and two SQL calls per question. Tool-category checks and citation
+checks do not establish that every requested calculation or claim is
+correct.
+
+### Earlier advanced architecture (Version 0.7.1)
 
 ```text
 Business question + recent conversational context
@@ -292,6 +354,10 @@ olist-ai-intelligence-assistant/
 |-- hybrid_retrieval.py
 |-- query_reformulation.py
 |-- ask_olist_agent_advanced.py
+|-- database_schema.py
+|-- sql_query_engine.py
+|-- text_to_sql.py
+|-- ask_olist_agent_sql.py
 |-- requirements.txt
 |-- .gitignore
 |-- README.md
@@ -317,6 +383,10 @@ olist-ai-intelligence-assistant/
 | hybrid_retrieval.py | Implements experimental RRF and a three-method retrieval comparison |
 | query_reformulation.py | Uses the local LLM and dynamic KPI catalogue to reformulate search queries |
 | ask_olist_agent_advanced.py | Implements V0.7.1 advanced multi-tool RAG using earlier agent utilities and the new retrieval modules |
+| database_schema.py | Discovers relational schema metadata from the read-only reference database |
+| sql_query_engine.py | Enforces approved tables, columns, SQL operations, functions and query resource limits |
+| text_to_sql.py | Generates structured SQL plans from natural language and checks targeted calendar-date requirements |
+| ask_olist_agent_sql.py | Integrates restricted Text-to-SQL, seller analytics and advanced RAG (V0.8) |
 | requirements.txt | Records Python dependencies |
 | .gitignore | Excludes unnecessary and sensitive local files from Git tracking |
 | README.md | Documents the project |
@@ -565,6 +635,85 @@ release. Similarity scores alone cannot determine whether a question
 is answerable. Raw seller identifiers and reference documents are not
 included in these evaluation examples.
 
+### Restricted Text-to-SQL and SQL safety
+
+The SQL engine opens the approved reference database in read-only
+mode. It uses SQLite query-only mode, a restricted authorizer,
+approved columns and functions, a single-statement execution API,
+and bounded query/output sizes. Only permitted SELECT or WITH
+queries can execute. A progress handler interrupts queries exceeding
+the configured execution budget; this is not a guaranteed wall-clock
+deadline. The model receives schema information rather than arbitrary
+database contents during query planning.
+
+The standalone SQL assistant generates a structured plan, including
+an explanation and SQL, or reports that no supported SQL query was
+generated. The explanation is model-generated and unverified.
+Execution success is not proof of correct business logic.
+
+| SQL engine development tests | Observed result |
+|---|---|
+| Distinct order count, order status distribution, payment storage types and delivery-date storage types | 4/4 read tests passed |
+| DELETE, system-table access, restricted review comments, unapproved function and multiple statements | 5/5 safety tests blocked as intended |
+
+These are defined development checks, not a comprehensive security
+assessment. The database inspector reads schema metadata only.
+
+### SQL semantic validation and calendar-date correction
+
+Manual Text-to-SQL testing revealed why successful query execution is
+insufficient. The first generated late-delivery calculation compared
+raw timestamps instead of calendar dates, despite its explanation
+claiming a calendar-date comparison. It returned 7,826 late orders
+(8.11%) for 96,470 eligible orders. A separately executed reference
+query using SQLite DATE() expressions returned 6,534 late orders
+(6.77%) for the same eligible population.
+
+V0.1.1 adds explicit calendar-date instructions, a targeted SQL
+contract check and at most one repair attempt when that check fails.
+The live retest generated the correct DATE() comparisons and
+parseability filters and matched the reference result. This check is
+conservative and specific to the tested delivery-date pattern; it is
+not general semantic SQL validation. Parseable SQLite dates are not
+a comprehensive assessment of underlying data quality.
+
+| Manual SQL scenario | Observed outcome |
+|---|---|
+| Count distinct historical orders | 99,441; correct |
+| Three most frequent order statuses | Correct counts for delivered, shipped and canceled |
+| Annual net profit | Correctly identified as unsupported |
+| Top five customer states by distinct delivered-order count | Correct ranking; independently checked against reference SQL and join coverage |
+| Calendar-date late-delivery calculation | Initial failure; corrected V0.1.1 retest matched independent SQL (96,470 eligible; 6,534 late; 6.77%) |
+
+These raw database calculations are not automatically equivalent to
+official BI2 measures. In particular, seller-order associations,
+distinct orders and delivery eligibility are different analytical
+grains. Payment values are stored as text in the reference database;
+numeric conversion and validity must be considered when aggregating
+them. Recorded customer payments are not company revenue or profit.
+
+### Integrated V0.8 validation
+
+| Live integration question | Observed result |
+|---|---|
+| Distinct orders in historical SQLite database | SQL tool selected; 99,441 returned in evidence Q1 and displayed through the deterministic fast path |
+| Delivered orders and documented denominator of high-risk share of all sellers | Both SQL and document tools selected; 96,478 orders from Q1 and Total Sellers from KPI dictionary record 16 (S1), with correct separate citations |
+
+Both defined integration scenarios passed. The second answer correctly
+named the requested denominator; it did not provide its numerical
+value, which was not requested. These two examples do not demonstrate
+general multi-tool reliability or a complete evaluation suite.
+
+The observed simple integration test spent about 64 seconds in model
+planning and SQL generation combined, while the actual SQL execution
+took about 0.38 seconds. The mixed test spent about 150 seconds in its
+reported planning, SQL generation and answer-synthesis calls combined,
+excluding embedding/index/rewrite overhead. SQL execution itself took
+about 0.04 seconds. These are individual observed stage timings,
+not end-to-end benchmark averages. Local model inference remains
+the main measured latency cost. The lazy index and SQL-only fast
+path reduce avoidable work but further optimization is needed.
+
 ## Example Business Questions
 
 - How many sellers are classified as high risk?
@@ -580,6 +729,10 @@ included in these evaluation examples.
 - How much money did customers pay through the marketplace?
 - How much historical order activity is required before a seller can be assessed?
 - Which parts of the reference documentation support a particular business interpretation?
+- How many distinct orders are recorded in the historical SQLite database?
+- Which customer states have the most distinct delivered orders?
+- Among delivered orders with parseable actual and estimated delivery dates, how many arrived after the estimated calendar date?
+- Using SQLite, count delivered orders and explain the documented denominator of the high-risk share of all sellers, citing both sources.
 
 The questions are not individually hardcoded.
 
@@ -600,6 +753,7 @@ general keyword-based routing rules.
 - The Nomic embedding model for advanced retrieval and comparative tests
 - An authorised copy of the processed BI2 seller performance dataset
 - Authorised local copies of the KPI dictionary and README documentation for RAG
+- An authorised separate SQLite reference database for Text-to-SQL
 
 ### Expected Local Folder Structure
 
@@ -622,12 +776,14 @@ AI Portfolio/
         |
         |-- BI2_KPI_Dictionary.csv
         |-- README_setup.txt
+        |-- 01_Data/
+        |   |-- Olist_BI2_Database.db
         |-- 03_Exports/
             |
             |-- bi2_seller_delivery_performance.csv
 ```
 
-The processed dataset and reference documents are stored outside
+The SQLite database, processed dataset and reference documents are stored outside
 the Git repository. The exact folder names and file locations
 are required by this prototype. Do not point the tools at the
 original academic submission.
@@ -730,7 +886,7 @@ The integrated agent uses the local model for planning and answer
 creation. Its requested context window is 8,192 tokens, so
 responses can be slower than earlier prototypes on CPU hardware.
 
-### Run the Latest Advanced RAG Agent (Version 0.7.1)
+### Run the Earlier Advanced RAG Agent (Version 0.7.1)
 
 ```powershell
 python ask_olist_agent_advanced.py
@@ -742,6 +898,38 @@ progress at startup. Index construction takes roughly 20–21 seconds
 on the observed development system. Query planning, reformulation,
 answer synthesis and validation retries can require multiple local
 LLM calls. End-to-end response latency has not yet been benchmarked.
+
+### Inspect the SQLite Schema and Test the Restricted SQL Engine
+
+```powershell
+python database_schema.py
+python sql_query_engine.py
+```
+
+These commands require the local SQLite reference database but do not
+require Ollama. The inspector reports schema metadata only; the engine
+runs its predefined read and safety checks.
+
+### Run the Standalone Text-to-SQL Assistant (Version 0.1.1)
+
+```powershell
+python text_to_sql.py
+```
+
+Inspect the generated query, its returned result and the proposed
+interpretation. Independently validate business-critical calculations.
+
+### Run the Latest Integrated RAG and Text-to-SQL Agent (Version 0.8)
+
+```powershell
+python ask_olist_agent_sql.py
+```
+
+This application requires both local models and all authorised
+reference inputs. The embedding index is built lazily when document
+retrieval is first requested. A SQL-only fast path can avoid answer
+synthesis. Use the printed SQL, source register and tool results to
+review the answer. Type `exit` to close the assistant.
 
 ### Run Semantic Retrieval and Query Reformulation Independently
 
@@ -804,6 +992,10 @@ Safety measures include:
 - Local AI inference through Ollama.
 - In-memory document embeddings and turn-local retrieval caches without external AI APIs.
 - Original-question preservation alongside model-proposed search terms.
+- Read-only SQLite connections to the validated reference database.
+- SQLite authorizer restrictions on tables, columns, functions and operations.
+- Single-statement execution, bounded results and query-progress interruption.
+- Targeted calendar-date SQL validation before execution for applicable questions.
 
 The agent does not have tools for modifying the original BI2
 project, executing arbitrary terminal commands or performing
@@ -887,9 +1079,19 @@ should not be committed. Check staged changes before publishing.
 - Retained earlier application versions and documented the remaining multi-topic evidence-coverage limitation.
 - Deferred general performance optimization and full end-to-end evaluation to a later development stage.
 
+### Version 0.8 - Integrated RAG and Text-to-SQL Agent
+
+- Introduced read-only schema discovery and restricted database queries.
+- Added model-generated SQL plans and unsupported-question handling.
+- Corrected the calendar-date calculation error through targeted validation in the standalone Text-to-SQL component (V0.1.1).
+- Integrated SQL results with existing seller tools and advanced RAG evidence.
+- Added lazy embedding-index construction and a deterministic SQL-only answer path.
+- Verified four read tests, five safety tests and two live integrated-agent scenarios.
+- Retained earlier application versions; the original BI2 submission is not a development target.
+
 ## Current Development Status
 
-Version 0.7.1 - Working local advanced multi-tool RAG learning prototype with semantic retrieval, query reformulation and comparative retrieval benchmarks.
+Version 0.8 - Working local integrated RAG and Text-to-SQL learning prototype with restricted database execution, seller analytics, semantic retrieval and source-aware answers.
 
 | Capability | Status |
 |---|---|
@@ -902,7 +1104,10 @@ Version 0.7.1 - Working local advanced multi-tool RAG learning prototype with se
 | Dynamic tool parameter selection | Implemented |
 | Multiple tool calls | Implemented |
 | Controlled agent loop | Implemented |
-| Dynamic SQL analytics | Planned |
+| Dynamic SQL analytics | Implemented (restricted read-only prototype) |
+| Relational schema discovery and SQL safety tests | Implemented (4/4 read; 5/5 safety tests passed) |
+| Integrated SQL, seller tools and RAG | Implemented (two live integration scenarios passed) |
+| Semantic SQL validation | Partial; targeted calendar-date contract and manual reference checks |
 | Retrieval-Augmented Generation | Implemented (lexical and semantic retrieval) |
 | Integrated seller analytics and RAG | Implemented |
 | Document structure validation | Implemented |
@@ -914,7 +1119,7 @@ Version 0.7.1 - Working local advanced multi-tool RAG learning prototype with se
 | Hybrid retrieval (RRF) | Implemented and evaluated; experimental, not default |
 | Model-assisted query reformulation | Implemented with original-question preservation |
 | Documented measure-dependency retrieval | Implemented; multi-topic coverage remains incomplete |
-| Performance optimization | Planned |
+| Performance optimization | Partial; lazy index and SQL-only fast path |
 | Model Context Protocol integration | Planned |
 | Graphical user interface | Planned |
 | Business workflow automation | Planned |
@@ -934,22 +1139,28 @@ Version 0.7.1 - Working local advanced multi-tool RAG learning prototype with se
 - Semantic search can return unrelated results for unsupported questions; high similarity is not evidence of answerability.
 - Model-assisted query reformulation can drift, and the fixed evidence budget can omit sources needed for compound questions.
 - The advanced agent returned incomplete moderate-risk threshold information in a combined live test despite correctly executed ranking tools.
-- Embeddings are rebuilt on every application startup. Additional planning and rewriting calls increase latency; end-to-end performance remains unmeasured.
+- Earlier advanced agents build embeddings at startup; V0.8 builds them on first document search and reuses them in memory. Model calls remain slow on the observed hardware; comprehensive end-to-end performance benchmarking is pending.
 - The copied documentation can contain historical limitations or unverified live Power BI results; it must not be interpreted as a current production-system status.
 - The local model can have latency and context limitations. Some code-editor warnings remain unreviewed.
 - Conversation memory is temporary.
 - The application currently uses a local command-line interface.
-- Authorised reference copies of the processed BI2 export and documentation are required to reproduce results.
+- Authorised reference copies of the processed BI2 export, documentation and SQLite database are required to reproduce all results.
+- Executed SQL may use incorrect joins, filters, grain, date handling or aggregation even when it is safe to run. The targeted calendar-date guard is not a general SQL correctness proof.
+- Missing declared foreign keys and mostly unspecified column types require careful independent validation of relationships and conversions.
+- Required-tool checks track attempted categories, not full subquestion coverage; the bounded agent can stop before all relevant evidence is found.
+- SQL query authorization, resource limits and the five defined safety tests are prototype safeguards, not a complete security audit.
 - Historical risk classifications do not establish causation.
 - Historical performance does not guarantee future delivery reliability.
 - The prototype is not a production-ready business decision system.
 
 ## Future Development Roadmap
 
-### Dynamic SQL Analytics
+### SQL Analytics Expansion and Validation
 
-Introduce controlled, read-only SQL queries to support
-more flexible business analysis.
+Extend the restricted SQL prototype with verified joins, KPI-aligned
+calculations, additional reference-query regression tests and broader
+semantic validation. Preserve read-only access and distinguish raw
+SQLite results from BI2 measure definitions.
 
 ### Retrieval and Performance Refinement
 
@@ -1007,6 +1218,8 @@ The learning approach emphasises:
 - Hands-on software development
 - Understanding AI fundamentals through implementation
 - Connecting AI models to verified business data
+- Generating and validating read-only SQL from natural language
+- Distinguishing SQL execution, business semantics and evidence quality
 - Developing reusable analytical functions
 - Building controlled AI agents
 - Applying responsible AI development practices
