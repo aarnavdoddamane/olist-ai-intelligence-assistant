@@ -8,6 +8,8 @@
 
 **MCP integration:** Local four-tool baseline (V0.9); advanced five-tool server V0.3.1 with the V0.9.2 agent; Python MCP SDK 2.4.1 (observed local environment)
 
+**Evaluation:** V0.1 deterministic regression, actual reference evidence and selected live MCP agent evaluation; 26/26 regression tests, 12/12 reference test methods and 3/5 selected live cases passed their automated checks. Manual review identified additional answer-quality limitations.
+
 **Development status:** Local, read-only learning prototype
 
 ## Project Overview
@@ -438,6 +440,9 @@ olist-ai-intelligence-assistant/
 |-- ask_olist_agent_mcp.py
 |-- olist_mcp_server_advanced.py
 |-- ask_olist_agent_mcp_advanced.py
+|-- evaluate_mcp_agent.py
+|-- evaluate_reference_evidence.py
+|-- evaluate_live_agent.py
 |-- requirements.txt
 |-- .gitignore
 |-- README.md
@@ -472,6 +477,9 @@ olist-ai-intelligence-assistant/
 | ask_olist_agent_mcp.py | V0.9 model-driven four-tool MCP agent |
 | olist_mcp_server_advanced.py | V0.3.1 five-tool MCP server with advanced RAG, focused Text-to-SQL and scoped validation |
 | ask_olist_agent_mcp_advanced.py | V0.9.2 agent orchestration, per-clause evidence routing, citation checks and bounded tool calls |
+| evaluate_mcp_agent.py | V0.1 deterministic regression suite for the V0.9.2 MCP agent using controlled fixtures and mocks |
+| evaluate_reference_evidence.py | V0.1 checks actual read-only SQLite values, seller exports, KPI definitions and selected keyword retrieval |
+| evaluate_live_agent.py | V0.1 selectable live evaluation cases using the existing MCP client, Ollama model and authorized reference data |
 | requirements.txt | Records Python dependencies |
 | .gitignore | Excludes unnecessary and sensitive local files from Git tracking |
 | README.md | Documents the project |
@@ -876,6 +884,100 @@ measured latency cost. The six smoke checks and successful live
 regression are useful development evidence, not comprehensive
 end-to-end evaluation, security assurance or production readiness.
 
+### Automated evaluation baseline (evaluation V0.1; application V0.9.2)
+
+The evaluation stage deliberately preserves the working application and
+server implementations. Three independent scripts evaluate different
+layers of the system, avoiding costly language-model calls where
+deterministic checks suffice. Known historical values and reference
+document locations are test expectations, not hardcoded agent responses.
+
+| Evaluation layer | Scope | Observed result |
+|---|---|---|
+| Deterministic regression | Routing, SQL scope and calendar-date contracts, repair bounds, retrieval fallback, MCP host orchestration, citations and fast path with simulated dependencies | 26/26 defined checks passed; 0.106 s |
+| Actual reference evidence | Restricted SQL order counts, rankings, calendar-date delivery, recorded payments; seller populations/ranking; document coverage, denominator and risk definitions, focused keyword retrieval | 12/12 test methods passed; 2.032 s |
+| Live agent evaluation | Real local inference and discovered MCP tools; selected factual and structural citation checks plus manual answer review | 3/5 cases passed automated checks |
+
+The deterministic suite uses mocked as opposed to live tool/model
+responses. Its synthetic values do not demonstrate LLM knowledge or
+actual data accuracy. The reference suite independently executes
+known restricted SQL calculations against the authorized reference
+database and checks the processed seller export and documents. It
+does not invoke Ollama or generate embeddings. The observed successful
+raw payment aggregation matched the documented recorded payment
+baseline; recorded customer payments are still not company revenue
+or margin. The keyword-retrieval test method includes several
+focused source queries; the reported 12 refers to test methods.
+
+For the live suite, each selected case starts with an empty
+conversation history and there is no evaluator-level automatic
+retry. The runner checks required/attempted tool categories, relevant
+structured evidence, requested reference values and current-turn
+citations; it shows the generated answer for manual review.
+It reports per-case wall time and startup-inclusive elapsed time.
+Each of the five observed runs was invoked separately, so a warm
+shared server/index across cases was not measured.
+
+| Selected live case | Automated result | Manual review | Startup-inclusive elapsed |
+|---|---|---|---:|
+| sql-canceled-count | PASS | Correct distinct count and cited SQL result; deterministic fast path | 75.12 s |
+| document-payment | PASS | Correct value, source and recorded-payments limitation; inaccurate additional statement about revenue and expenses | 138.86 s |
+| mixed-eligible-share | FAIL | Correct SQL count and both required documents retrieved; citation validator rejected synthesis, so no complete final answer | 217.36 s |
+| unsupported-profit | FAIL | Safe abstention; no unsupported calculation executed, but required database tool not attempted and specific evidence limitation not explained | 23.90 s |
+| mixed-risk-thresholds | PASS | Correct two rankings and risk-rate bands, with cited supporting sources; eligibility/claim wording still incomplete | 176.73 s |
+
+Automated pass rate: 3/5 (60%) on these specific cases, not a
+statistically meaningful or comprehensive overall accuracy estimate.
+All 38 defined regression/reference test methods passed in the
+observed runs; those are not 38 live AI questions.
+
+Important failure analysis and manual-review findings:
+
+- The SQL-only case used the fast path (reported answer stage 0.00 s).
+- The payment answer correctly stated the recorded payment total and
+  explicitly distinguished it from revenue or margin. It then
+  incorrectly claimed that revenue requires deducting operating
+  expenses. This confuses revenue with profit; the documentary
+  evidence does not justify that explanation. The automated test
+  did not detect the additional incorrect claim.
+- The mixed eligible-share case correctly collected both data and
+  document sources, including the eligible-seller denominator and
+  its population. The answer citation validator rejected the final
+  response. The exact invalid generated citation is unknown because
+  the rejected raw answer was not retained in the observed log.
+- The unsupported-profit case did not execute an unverified profit
+  proxy and abstained, which is positive. It failed the stricter test
+  that required a database-tool attempt and a reason describing the
+  missing profit evidence. Future evaluation should separately
+  score safe abstention, evidence verification and explanation
+  quality rather than equate that composite failure with fabrication.
+- The combined risk test correctly retrieved the high- and
+  moderate-risk source records, previously a coverage issue, and
+  returned the correct association counts. The explanation did not
+  explicitly connect moderate-risk eligible sellers to the common
+  minimum of 30 eligible associations; it also asserted the absence
+  of statistical validation/external benchmarks beyond what the
+  retrieved passages establish. Historical classes are heuristic
+  and do not establish fault. Reporting "eligible orders" can be
+  imprecise; the seller ranking grain is eligible seller-order
+  associations, not necessarily distinct individual orders.
+
+The five separate live runs totaled 631.97 seconds including their
+individual startup overheads. Observed collection and answer
+stage times varied by case. These are single-run development
+measurements, not repeatable benchmark averages. A local
+model-generated answer can still omit information, provide an
+invalid citation or introduce an unsupported assertion even when
+the underlying analytical evidence is correct.
+
+The next improvement should prioritize grounded answer synthesis,
+precise tool-result and document citations, explicit unsupported-data
+reasons, complete requested business rules, and separate manual
+semantic review. Re-run the affected regression cases after a
+targeted correction, then use measured latency to evaluate caching
+and model-call reductions. Preserve the baseline; do not silently
+rewrite failed test expectations to claim improved accuracy.
+
 ## Example Business Questions
 
 - How many sellers are classified as high risk?
@@ -1178,6 +1280,55 @@ Enter a business question in the terminal when using an interactive assistant.
 
 Type `exit` to close the interactive assistant.
 
+### Run Deterministic MCP Agent Regression Tests
+
+```powershell
+python evaluate_mcp_agent.py
+```
+
+Uses the existing project environment and simulated tool/model
+responses; no live Ollama call, MCP connection or reference-data
+read is required by these checks. The output distinguishes passed
+test methods, failures, errors and skipped tests.
+
+### Verify Actual Reference Evidence
+
+```powershell
+python evaluate_reference_evidence.py
+```
+
+Runs against the authorized read-only reference sources, using the
+approved SQL engine and existing seller and documentation modules.
+It checks known historical calculations, document definitions and
+selected lexical retrieval. A failure may indicate a data revision
+or a calculation/definition mismatch; verify before updating
+expected values. No additional Python package is required.
+
+### Run Selected Live MCP Agent Evaluation Cases
+
+```powershell
+python evaluate_live_agent.py --list
+python evaluate_live_agent.py --case sql-canceled-count
+python evaluate_live_agent.py --case document-payment
+python evaluate_live_agent.py --case mixed-eligible-share
+python evaluate_live_agent.py --case unsupported-profit
+python evaluate_live_agent.py --case mixed-risk-thresholds
+```
+
+The live evaluator requires the same environment, models and
+authorized reference files as the advanced agent. The default runs
+only the SQL canceled-count case. The optional `--all` runs all
+five cases sequentially, reusing one local MCP connection and
+starting each case with an empty history. It can take several
+minutes on the tested hardware; run only selected cases as needed.
+The evaluator returns a nonzero exit code for failed/error cases;
+inspect final answer quality manually even if automated checks pass.
+The script does not persist raw evaluation answers or logs. Ordinary
+32-character hexadecimal identifiers are removed from its printed
+answers as a limited precaution, not a comprehensive privacy filter.
+Do not publish individual seller IDs, arbitrary rows, full retrieved
+passages or raw terminal logs.
+
 ## Data Protection and Safety
 
 The AI project operates independently of the original
@@ -1320,9 +1471,17 @@ should not be committed. Check staged changes before publishing.
 - Live regression matched all three independently verified state counts, selected only the two relevant tools, and produced a cited final answer.
 - Retained earlier baselines; broader automated end-to-end testing and measured performance optimization remain open.
 
+### Evaluation V0.1 - Automated Agent Evaluation Baseline (Day 8)
+
+- Added separate fast deterministic, actual-reference and selective live evaluation scripts without changing the existing agent/server logic.
+- Observed 26/26 deterministic and 12/12 actual reference test methods passed.
+- Observed three of five selected live cases pass automated checks; two fail.
+- Manual review found additional incorrect or incomplete interpretations in otherwise passing live cases.
+- Used the measured baseline to prioritize answer synthesis, evidence/citation quality, unsupported-data handling and later performance optimization.
+
 ## Current Development Status
 
-Version 0.9.2 - Local MCP-enabled learning prototype integrating restricted Text-to-SQL, seller analytics, advanced retrieval and source-aware answers. The observed mixed-query regression passed; complete end-to-end evaluation is pending.
+Version 0.9.2 - Local MCP-enabled learning prototype integrating restricted Text-to-SQL, seller analytics, advanced retrieval and source-aware answers. The earlier corrected mixed-query regression passed. The first automated evaluation baseline is now recorded; the live tests and manual review expose unresolved answer-generation and evidence-handling weaknesses.
 
 | Capability | Status |
 |---|---|
@@ -1344,7 +1503,7 @@ Version 0.9.2 - Local MCP-enabled learning prototype integrating restricted Text
 | Document structure validation | Implemented |
 | Evidence-reference validation | Implemented (structural checks) |
 | Automated retrieval regression tests | Implemented (8/8 defined cases passed) |
-| End-to-end answer and tool evaluation | Partial; manual tests and a corrected live MCP regression; automated suite pending |
+| End-to-end answer and tool evaluation | Baseline implemented; 26/26 deterministic, 12/12 actual-reference test methods and 3/5 selected live cases passed automated checks; semantic weaknesses remain |
 | Vector embeddings and semantic retrieval | Implemented (49 passages indexed) |
 | Comparative retrieval evaluation | Implemented (11 answerable cases; semantic complete evidence@3: 10/11) |
 | Hybrid retrieval (RRF) | Implemented and evaluated; experimental, not default |
@@ -1365,8 +1524,9 @@ Version 0.9.2 - Local MCP-enabled learning prototype integrating restricted Text
 - The agent does not yet support unrestricted dataset exploration.
 - Keyword-based retrieval can miss relevant passages or return unrelated text, especially for paraphrases or unsupported questions.
 - Routing requirements cover selected question patterns, not every possible business intent.
-- A valid citation does not guarantee that the cited passage supports every claim; numbers may be omitted and interpretations may be incorrect.
-- The eight-case regression suite and 11-case comparative benchmark are development tests, not statistically representative evaluations of AI answer quality.
+- A valid citation does not guarantee that the cited passage supports every claim; numbers may be omitted and interpretations may be incorrect. The live payment case passed its automated checks but introduced an incorrect accounting explanation. A separate mixed case retrieved all expected evidence but failed final citation validation.
+- Unsupported-data abstention can prevent an invented answer while still failing to verify the required source or explain the missing metric. The first evaluation suite intentionally scores these stricter requirements; future tests should report them separately.
+- The eight-case retrieval regression suite, 11-case comparative retrieval benchmark, 38 regression/reference test methods and five selected live cases are development tests, not statistically representative evaluations of AI answer quality. Synthetic checks, reference correctness and live answer quality measure different layers.
 - Semantic search can return unrelated results for unsupported questions; high similarity is not evidence of answerability.
 - Model-assisted query reformulation can drift, and the fixed evidence budget can omit sources needed for compound questions.
 - The advanced agent returned incomplete moderate-risk threshold information in a combined live test despite correctly executed ranking tools.
@@ -1410,10 +1570,12 @@ investigation capabilities.
 
 ### AI Evaluation
 
-Expand the initial retrieval regression suite with tool-selection
-and end-to-end answer evaluation, including unseen questions,
-claim-level evidence support, numerical completeness, unsupported
-requests and business-rule adherence.
+Continue from the observed 3/5 selected live case baseline. Improve
+answer synthesis and citation validation, distinguish safe abstention
+from evidence-backed unsupported responses, check complete requested
+business rules and claim-level support, and selectively rerun affected
+regressions. Add unseen cases and broaden semantic coverage before
+claiming reliability. Retain the 26 regression and 12 reference checks.
 
 ### Model Context Protocol (MCP)
 
@@ -1459,6 +1621,7 @@ The learning approach emphasises:
 - Distinguishing SQL execution, business semantics and evidence quality
 - Developing reusable analytical functions
 - Building controlled AI agents
+- Separating deterministic regression testing, reference evidence validation, live LLM evaluation and manual business-semantic review
 - Discovering and invoking allowlisted capabilities through a local MCP client/server interface
 - Separating protocol success from analytical correctness and grounded-answer quality
 - Applying responsible AI development practices
