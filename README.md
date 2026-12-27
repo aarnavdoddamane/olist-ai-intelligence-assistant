@@ -1,10 +1,12 @@
 # Olist AI Intelligence Assistant
 
-**Current application:** Version 0.8 - Integrated RAG and Text-to-SQL Agent
+**Current application:** Version 0.9.2 - Scope-Validated MCP Agent
 
 **Retrieval engines:** Keyword retrieval V0.5; semantic retrieval V0.1; experimental hybrid retrieval V0.1
 
 **SQL components:** Read-only schema inspector V0.1; restricted SQL engine V0.1; Text-to-SQL V0.1.1
+
+**MCP integration:** Local four-tool baseline (V0.9); advanced five-tool server V0.3.1 with the V0.9.2 agent; Python MCP SDK 2.4.1 (observed local environment)
 
 **Development status:** Local, read-only learning prototype
 
@@ -19,7 +21,8 @@ academic project by incorporating Python, local Large Language
 Models (LLMs), conversational AI, analytical tool calling,
 Retrieval-Augmented Generation (RAG), local text embeddings, semantic
 search, model-assisted query reformulation, controlled multi-step
-agent workflows and restricted natural-language-to-SQL analytics.
+agent workflows, restricted natural-language-to-SQL analytics and
+local Model Context Protocol (MCP) integration.
 
 The objective is to transform verified business data into
 accessible, actionable management insights through natural-language
@@ -54,6 +57,8 @@ verified analytical results and receive management recommendations.
 - Improve retrieval of business-language paraphrases through context-preserving query reformulation.
 - Generate and execute restricted read-only SQL from natural-language questions.
 - Combine executed database results with documented KPI definitions.
+- Expose existing analytical capabilities through a standard local MCP client/server interface.
+- Separate compound business requests and validate targeted SQL scope requirements.
 - Reduce unsupported AI-generated conclusions.
 - Establish a foundation for enterprise AI applications.
 
@@ -160,6 +165,9 @@ missing records or poor seller performance.
 | Nomic Embed Text v1.5 | Local 768-dimensional text embeddings |
 | Cosine similarity | Ranking document embeddings by similarity to a query |
 | Reciprocal Rank Fusion (RRF) | Experimental fusion of lexical and semantic rankings |
+| Model Context Protocol (MCP) Python SDK | Local stdio server, tool discovery and structured tool invocation |
+| Pydantic | Typed tool argument constraints and validation |
+| asyncio | Asynchronous MCP client orchestration |
 | Git | Local version control |
 | GitHub | Source-code repository and portfolio |
 | Visual Studio Code | Development environment |
@@ -189,7 +197,74 @@ external embedding service is required.
 The current implementation does not require a paid external
 AI API or a cloud-hosted language model.
 
-## System Architecture (Version 0.8)
+## System Architecture (Version 0.9.2)
+
+```mermaid
+flowchart TD
+    U[Business question] --> A[Local Qwen planning and evidence routing]
+    A --> C[MCP client]
+    C <-->|Local stdio| M[Advanced MCP server]
+    M --> O[Order summary]
+    M --> S[Seller summary and ranking]
+    M --> R[Advanced RAG]
+    M --> Q[Focused Text-to-SQL]
+    O --> D[(Read-only SQLite reference)]
+    S --> F[Processed seller CSV]
+    R --> K[KPI dictionary and setup documentation]
+    Q --> V[Targeted scope validation and restricted execution]
+    V --> D
+    C --> E[Current-turn evidence register]
+    E --> G[SQL fast path or grounded Qwen answer]
+    G --> H[Structural citation validation]
+```
+
+MCP is the transport and tool-discovery layer, not a replacement for
+the language model, RAG, SQL engine, business rules or evidence
+validation. The agent starts a separate local Python server process
+using the current virtual environment's interpreter and discovers
+the server's structured tool schemas. The server communicates over
+standard input/output (stdio); diagnostic output is kept separate
+from the protocol stream. No remote MCP deployment or external
+business-system connection is configured.
+
+The basic MCP client independently exercises four tools before using
+a model to plan calls. The advanced agent exposes five approved tools:
+
+| Tool | Purpose and evidence source |
+|---|---|
+| get_order_summary | Distinct historical order and delivered-order counts from restricted SQLite |
+| get_seller_summary | Aggregate historical seller-risk classifications from the reference export |
+| get_top_sellers | Validated seller ranking by eligible seller-order association count |
+| search_knowledge | Ranked documentary evidence; advanced local semantic and keyword retrieval, with keyword fallback identified as such |
+| query_database | Focused natural-language SQL planning and restricted read-only execution |
+
+The advanced MCP host preserves the original user question but passes
+a focused SQL subquestion to the SQL planner for mixed requests.
+Required evidence categories are evaluated per separable request
+clause. The model still proposes tools and arguments dynamically;
+routing and validation are deterministic safeguards, not hardcoded
+question-to-answer mappings. The server rejects unrequested
+timestamp references for recognized delivered-status-only count and
+ranking questions, allowing at most one scope repair. Explicit
+calendar-date delivery calculations retain the existing Text-to-SQL
+calendar-date contract. Neither targeted guard proves SQL semantics.
+
+The advanced agent uses up to three planning rounds, four distinct
+tool calls and two database-tool calls per question (the SQL scope
+repair can require another model generation inside a database-tool
+call). It retains two recent conversation turns and limits each
+question to 500 characters. The semantic index is built lazily on
+the first advanced document search. Evidence labels such as E1 and E2
+identify MCP tool results; each retrieved document can also be
+identified by its filename and record/line location. Citation
+validation checks label existence and required tool categories, not
+claim-level factual entailment. Unsupported or rejected SQL plans
+do not become executed database evidence.
+
+The V0.8, V0.9 and earlier agents remain runnable as separate
+development baselines.
+
+### Earlier integrated SQL architecture (Version 0.8)
 
 ```text
 Natural-language question + recent conversational context
@@ -358,6 +433,11 @@ olist-ai-intelligence-assistant/
 |-- sql_query_engine.py
 |-- text_to_sql.py
 |-- ask_olist_agent_sql.py
+|-- olist_mcp_server.py
+|-- olist_mcp_client.py
+|-- ask_olist_agent_mcp.py
+|-- olist_mcp_server_advanced.py
+|-- ask_olist_agent_mcp_advanced.py
 |-- requirements.txt
 |-- .gitignore
 |-- README.md
@@ -387,6 +467,11 @@ olist-ai-intelligence-assistant/
 | sql_query_engine.py | Enforces approved tables, columns, SQL operations, functions and query resource limits |
 | text_to_sql.py | Generates structured SQL plans from natural language and checks targeted calendar-date requirements |
 | ask_olist_agent_sql.py | Integrates restricted Text-to-SQL, seller analytics and advanced RAG (V0.8) |
+| olist_mcp_server.py | Local four-tool MCP server using existing read-only analytics and lexical retrieval |
+| olist_mcp_client.py | Independent MCP discovery, invocation and argument-validation smoke tests |
+| ask_olist_agent_mcp.py | V0.9 model-driven four-tool MCP agent |
+| olist_mcp_server_advanced.py | V0.3.1 five-tool MCP server with advanced RAG, focused Text-to-SQL and scoped validation |
+| ask_olist_agent_mcp_advanced.py | V0.9.2 agent orchestration, per-clause evidence routing, citation checks and bounded tool calls |
 | requirements.txt | Records Python dependencies |
 | .gitignore | Excludes unnecessary and sensitive local files from Git tracking |
 | README.md | Documents the project |
@@ -714,6 +799,83 @@ not end-to-end benchmark averages. Local model inference remains
 the main measured latency cost. The lazy index and SQL-only fast
 path reduce avoidable work but further optimization is needed.
 
+### Local Model Context Protocol integration and validation
+
+The MCP Python SDK was installed in the project's virtual
+environment and reported version 2.4.1. The dependency check
+reported no broken requirements. The initial local MCP client
+discovered and called an order summary tool successfully. The
+expanded independent client then passed six defined checks:
+
+| MCP smoke test | Observed outcome |
+|---|---|
+| Four-tool discovery | Pass |
+| Historical order summary | Pass; matched the verified total and delivered counts |
+| Seller summary | Pass; matched the verified aggregate risk metrics |
+| High-risk seller ranking | Pass; matched the reference ranking |
+| Documented denominator retrieval | Pass; correct KPI dictionary evidence |
+| Invalid seller ranking limit | Pass; out-of-range argument rejected |
+
+The V0.9 model-driven client also completed a live compound seller
+ranking and documented risk-threshold request, citing both the
+structured seller result and the retrieved KPI evidence.
+
+V0.9.1 connected successfully, discovered the five advanced tools
+and executed the SQL and retrieval calls. However, a mixed question
+asking for the top three customer states by distinct delivered
+orders and the documented high-risk share denominator exposed two
+defects. Global keyword routing combined unrelated words across
+the requests and unnecessarily required a seller-ranking call.
+The SQL planner also introduced non-null delivery-date conditions
+that the user had not requested. This excluded seven São Paulo
+orders. The extra evidence requirement caused final citation
+validation to reject the answer.
+
+V0.9.2 separates independent request clauses for evidence routing
+and uses the focused SQL question rather than the whole mixed
+question for SQL planning. A targeted status-only SQL scope check
+rejects unwanted timestamp references before execution and permits
+one corrective generation attempt. The earlier read-only engine
+and calendar-date validation are retained. The corrected live
+retest used only query_database and search_knowledge in one
+planning round, generated the status-only SQL on its first scope
+validation attempt, matched the previously established independent
+state-ranking reference, and produced a final answer with both
+MCP evidence labels.
+
+| Regression check | V0.9.1 | V0.9.2 |
+|---|---|---|
+| Required tools | Incorrect extra seller-ranking requirement | SQL and knowledge only |
+| Actual tool calls | Four, including unrelated seller results | Two |
+| Planning rounds | Two | One |
+| SQL scope | Unrequested date eligibility | Delivered status only |
+| State counts | One incorrect count (seven too few) | All three matched reference |
+| Document retrieval | Correct denominator source retrieved | Correct denominator source retrieved |
+| Final response | Citation validation rejected the answer | Both evidence labels cited; correct requested facts |
+
+The documented denominator is Total Sellers (KPI dictionary record
+16), while record 14 defines the Total Sellers count and its
+population. The corrected answer was substantively correct but
+could identify record 16 more precisely when describing the
+denominator rather than referring mainly to record 14.
+
+| Reported stage timing (seconds) | V0.9.1 | V0.9.2 |
+|---|---:|---:|
+| Model planning | 111.58 | 33.05 |
+| SQL generation | 61.207 | 57.969 |
+| Answer synthesis | 122.28 | 114.98 |
+| Sum of those reported model stages | 295.067 | 205.999 |
+| SQL execution | 0.9602 | 0.9328 |
+
+The sum of the reported model stages was approximately 30.2% lower
+in the corrected live run. This comparison excludes separately
+unreported embedding, retrieval, query-reformulation, protocol
+and other overhead; it is not an end-to-end benchmark or a
+guaranteed speedup. Local model inference remains the principal
+measured latency cost. The six smoke checks and successful live
+regression are useful development evidence, not comprehensive
+end-to-end evaluation, security assurance or production readiness.
+
 ## Example Business Questions
 
 - How many sellers are classified as high risk?
@@ -734,6 +896,8 @@ path reduce avoidable work but further optimization is needed.
 - Among delivered orders with parseable actual and estimated delivery dates, how many arrived after the estimated calendar date?
 - Using SQLite, count delivered orders and explain the documented denominator of the high-risk share of all sellers, citing both sources.
 
+- Using SQLite, which three customer states have the highest number of distinct delivered orders? Also explain the documented denominator of the high-risk share of all sellers and cite both sources.
+
 The questions are not individually hardcoded.
 
 The AI interprets natural-language requests and selects
@@ -751,6 +915,7 @@ general keyword-based routing rules.
 - Ollama
 - The required Qwen model
 - The Nomic embedding model for advanced retrieval and comparative tests
+- Python MCP SDK 2.4.1 for the local MCP applications (tested with Python 3.13.14)
 - An authorised copy of the processed BI2 seller performance dataset
 - Authorised local copies of the KPI dictionary and README documentation for RAG
 - An authorised separate SQLite reference database for Text-to-SQL
@@ -806,6 +971,15 @@ python -m venv .venv
 
 ```powershell
 python -m pip install -r requirements.txt
+```
+
+For the MCP stage, the tested Python MCP SDK version is 2.4.1,
+with Pydantic 2.14.4 in the observed environment. Verify that the
+active environment contains the required packages:
+
+```powershell
+python -m pip show mcp
+python -m pip check
 ```
 
 Alternatively, the virtual environment's Python interpreter
@@ -919,7 +1093,7 @@ python text_to_sql.py
 Inspect the generated query, its returned result and the proposed
 interpretation. Independently validate business-critical calculations.
 
-### Run the Latest Integrated RAG and Text-to-SQL Agent (Version 0.8)
+### Run the Earlier Integrated RAG and Text-to-SQL Agent (Version 0.8)
 
 ```powershell
 python ask_olist_agent_sql.py
@@ -930,6 +1104,39 @@ reference inputs. The embedding index is built lazily when document
 retrieval is first requested. A SQL-only fast path can avoid answer
 synthesis. Use the printed SQL, source register and tool results to
 review the answer. Type `exit` to close the assistant.
+
+### Test the Local MCP Server Independently
+
+```powershell
+python olist_mcp_client.py
+```
+
+The client starts the four-tool server locally, discovers its tools,
+calls approved analytical and document functions and tests an
+invalid ranking limit. The previously observed run reported all
+six defined checks passed. The server uses stdio and is not intended
+to be started as an interactive assistant.
+
+### Run the Earlier MCP Agent (Version 0.9)
+
+```powershell
+python ask_olist_agent_mcp.py
+```
+
+### Run the Latest Scope-Validated MCP Agent (Version 0.9.2)
+
+```powershell
+python ask_olist_agent_mcp_advanced.py
+```
+
+The advanced client starts its server automatically using the active
+Python interpreter. Expect five discovered tools, READ ONLY database
+access, and a message that the advanced RAG index is built during
+the first document search. The reference seller CSV, KPI dictionary,
+setup documentation, SQLite database and both Ollama models must be
+available locally. Read the generated SQL, tool output and source
+register before relying on an answer. Type `exit` to close the
+assistant and its local MCP connection.
 
 ### Run Semantic Retrieval and Query Reformulation Independently
 
@@ -996,6 +1203,9 @@ Safety measures include:
 - SQLite authorizer restrictions on tables, columns, functions and operations.
 - Single-statement execution, bounded results and query-progress interruption.
 - Targeted calendar-date SQL validation before execution for applicable questions.
+- An explicit MCP tool allowlist and validated input schemas over local stdio.
+- Per-clause evidence requirements and bounded status-only SQL scope validation, with rejected plans not executed.
+- No arbitrary command, file-browser, database-write or remote tool is exposed by the MCP server.
 
 The agent does not have tools for modifying the original BI2
 project, executing arbitrary terminal commands or performing
@@ -1089,9 +1299,30 @@ should not be committed. Check staged changes before publishing.
 - Verified four read tests, five safety tests and two live integrated-agent scenarios.
 - Retained earlier application versions; the original BI2 submission is not a development target.
 
+### Version 0.9 - Local MCP Agent Prototype
+
+- Created a local four-tool MCP server and independent client.
+- Verified discovery, invocation, structured results and an invalid argument check (six defined checks passed).
+- Connected the local model-driven agent to discovered MCP tools.
+- Verified a compound seller-ranking and documented classification-rule question.
+
+### Version 0.9.1 - Advanced MCP Agent
+
+- Exposed the existing advanced RAG pipeline and restricted Text-to-SQL as MCP capabilities.
+- Discovered five tools and used lazy local document indexing.
+- The mixed SQL/document question exposed over-broad tool routing and unwanted date filters; the final response failed citation validation.
+
+### Version 0.9.2 - Scope-Validated MCP Agent
+
+- Scoped required evidence to separate request clauses.
+- Preserved explicit calendar-date requests while separating mixed SQL and documentation questions.
+- Added a targeted delivered-status query scope check and bounded repair attempt.
+- Live regression matched all three independently verified state counts, selected only the two relevant tools, and produced a cited final answer.
+- Retained earlier baselines; broader automated end-to-end testing and measured performance optimization remain open.
+
 ## Current Development Status
 
-Version 0.8 - Working local integrated RAG and Text-to-SQL learning prototype with restricted database execution, seller analytics, semantic retrieval and source-aware answers.
+Version 0.9.2 - Local MCP-enabled learning prototype integrating restricted Text-to-SQL, seller analytics, advanced retrieval and source-aware answers. The observed mixed-query regression passed; complete end-to-end evaluation is pending.
 
 | Capability | Status |
 |---|---|
@@ -1107,20 +1338,20 @@ Version 0.8 - Working local integrated RAG and Text-to-SQL learning prototype wi
 | Dynamic SQL analytics | Implemented (restricted read-only prototype) |
 | Relational schema discovery and SQL safety tests | Implemented (4/4 read; 5/5 safety tests passed) |
 | Integrated SQL, seller tools and RAG | Implemented (two live integration scenarios passed) |
-| Semantic SQL validation | Partial; targeted calendar-date contract and manual reference checks |
+| Semantic SQL validation | Partial; calendar-date contract, delivered-status scope check and manual reference checks |
 | Retrieval-Augmented Generation | Implemented (lexical and semantic retrieval) |
 | Integrated seller analytics and RAG | Implemented |
 | Document structure validation | Implemented |
 | Evidence-reference validation | Implemented (structural checks) |
 | Automated retrieval regression tests | Implemented (8/8 defined cases passed) |
-| End-to-end answer and tool evaluation | Partial; manual tests performed |
+| End-to-end answer and tool evaluation | Partial; manual tests and a corrected live MCP regression; automated suite pending |
 | Vector embeddings and semantic retrieval | Implemented (49 passages indexed) |
 | Comparative retrieval evaluation | Implemented (11 answerable cases; semantic complete evidence@3: 10/11) |
 | Hybrid retrieval (RRF) | Implemented and evaluated; experimental, not default |
 | Model-assisted query reformulation | Implemented with original-question preservation |
 | Documented measure-dependency retrieval | Implemented; multi-topic coverage remains incomplete |
 | Performance optimization | Partial; lazy index and SQL-only fast path |
-| Model Context Protocol integration | Planned |
+| Model Context Protocol integration | Implemented locally; four-tool client six checks passed, five-tool advanced agent live mixed regression passed |
 | Graphical user interface | Planned |
 | Business workflow automation | Planned |
 | AI-assisted development integration | Planned |
@@ -1139,7 +1370,7 @@ Version 0.8 - Working local integrated RAG and Text-to-SQL learning prototype wi
 - Semantic search can return unrelated results for unsupported questions; high similarity is not evidence of answerability.
 - Model-assisted query reformulation can drift, and the fixed evidence budget can omit sources needed for compound questions.
 - The advanced agent returned incomplete moderate-risk threshold information in a combined live test despite correctly executed ranking tools.
-- Earlier advanced agents build embeddings at startup; V0.8 builds them on first document search and reuses them in memory. Model calls remain slow on the observed hardware; comprehensive end-to-end performance benchmarking is pending.
+- Earlier advanced agents build embeddings at startup; V0.8 and the advanced MCP server build them on first document search and reuse them in memory. Model calls remain slow on the observed hardware; comprehensive end-to-end performance benchmarking is pending.
 - The copied documentation can contain historical limitations or unverified live Power BI results; it must not be interpreted as a current production-system status.
 - The local model can have latency and context limitations. Some code-editor warnings remain unreviewed.
 - Conversation memory is temporary.
@@ -1147,7 +1378,10 @@ Version 0.8 - Working local integrated RAG and Text-to-SQL learning prototype wi
 - Authorised reference copies of the processed BI2 export, documentation and SQLite database are required to reproduce all results.
 - Executed SQL may use incorrect joins, filters, grain, date handling or aggregation even when it is safe to run. The targeted calendar-date guard is not a general SQL correctness proof.
 - Missing declared foreign keys and mostly unspecified column types require careful independent validation of relationships and conversions.
-- Required-tool checks track attempted categories, not full subquestion coverage; the bounded agent can stop before all relevant evidence is found.
+- Required-tool checks do not prove full subquestion coverage; per-clause routing uses a limited lexical heuristic and can misclassify poorly separated or ambiguous requests. The bounded agent may stop before all relevant evidence is found.
+- The status-only SQL guard checks a targeted class of unrequested date/timestamp references. It cannot prove selection, joins, grain, filters or all other SQL semantics.
+- The local MCP implementation has not been independently security-audited; remote transports, authentication, deployment and external application integration are not implemented.
+- Evidence IDs are tool-result references rather than formal claim-level citations. The final MCP regression answered correctly but could cite the exact denominator record more precisely.
 - SQL query authorization, resource limits and the five defined safety tests are prototype safeguards, not a complete security audit.
 - Historical risk classifications do not establish causation.
 - Historical performance does not guarantee future delivery reliability.
@@ -1183,8 +1417,11 @@ requests and business-rule adherence.
 
 ### Model Context Protocol (MCP)
 
-Explore standardised integration between AI applications,
-business data sources and external tools.
+The local stdio MCP prototype is implemented. Evaluate tool routing,
+argument handling, unsupported requests, evidence coverage and
+server failure behavior under unseen questions. Remote transports
+and external business-system connections are outside the current
+learning prototype's scope.
 
 ### Business Workflow Automation
 
@@ -1222,6 +1459,8 @@ The learning approach emphasises:
 - Distinguishing SQL execution, business semantics and evidence quality
 - Developing reusable analytical functions
 - Building controlled AI agents
+- Discovering and invoking allowlisted capabilities through a local MCP client/server interface
+- Separating protocol success from analytical correctness and grounded-answer quality
 - Applying responsible AI development practices
 - Documenting progress through version control
 - Understanding the limitations of AI-generated information
