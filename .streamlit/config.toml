@@ -1,0 +1,15 @@
+# Local Olist Intelligence Workspace settings.
+# Save in the project directory as .streamlit/config.toml.
+[theme]
+base = "light"
+primaryColor = "#28766A"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F2F6F5"
+textColor = "#1A3035"
+font = "sans serif"
+
+[server]
+address = "127.0.0.1"
+
+[browser]
+gatherUsageStats = false

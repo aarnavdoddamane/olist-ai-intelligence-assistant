@@ -8,3 +8,9 @@ data/
 *.db
 *.sqlite
 *.sqlite3
+# Streamlit agent skills
+/.agents/skills/developing-with-streamlit
+/.claude/skills/developing-with-streamlit
+
+# Local Streamlit credentials
+/.streamlit/secrets.toml

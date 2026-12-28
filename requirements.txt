@@ -5,3 +5,5 @@ requests==2.34.2
 urllib3==2.8.1
 mcp==2.4.1
 pydantic==2.14.4
+streamlit==1.69.0
+altair==6.4.0

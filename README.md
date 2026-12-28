@@ -1,6 +1,6 @@
 # Olist AI Intelligence Assistant
 
-**Current application:** Version 0.9.4 - Direct Evidence Planning and Intelligent Caching
+**Current application:** Olist Intelligence Workspace V1.0.0-rc1 (local Streamlit release candidate) with the V0.9.4 MCP agent - Direct Evidence Planning and Intelligent Caching
 
 **Retrieval engines:** Keyword retrieval V0.5; semantic retrieval V0.1; experimental hybrid retrieval V0.1; reformulation V0.2 with process-local LRU; persistent embedding cache format V1
 
@@ -8,9 +8,24 @@
 
 **MCP integration:** Local four-tool baseline (V0.9); advanced five-tool server V0.3.4 with the V0.9.4 agent; Python MCP SDK 2.4.1 (observed local environment)
 
-**Evaluation:** V0.2.6 deterministic regression (111/111 passed); V0.1 actual-reference evidence (12/12 previously passed during reliability work); V0.3 selective live evaluation (2/2 targeted V0.9.4 cases passed). Retrieval benchmark V0.3: 0.257 s observed exact-repeat search with both caches hit, not end-to-end agent latency. All five live cases have passing latest observed outcomes across successive versions, not a full five-case V0.9.4 rerun or an overall accuracy estimate.
+**Evaluation:** V0.2.6 deterministic regression (111/111 passed); V0.1 actual-reference evidence (12/12 previously passed during reliability work); V0.3 selective live evaluation (2/2 targeted V0.9.4 cases passed). Retrieval benchmark V0.3: 0.257 s observed exact-repeat search with both caches hit, not end-to-end agent latency. All five live cases have passing latest observed outcomes across successive versions, not a full five-case V0.9.4 rerun or an overall accuracy estimate. The Day 11 candidate passed 14 workspace, 111 backend and 12 reference checks (137/137 total).
 
-**Development status:** Local, read-only learning prototype
+**Development status:** Local, read-only portfolio release candidate; not a production or publicly deployed service.
+
+## Quick Start: Graphical Workspace
+
+With the authorized reference data in the documented directory structure,
+the tested Python environment activated, and Ollama running:
+
+```powershell
+python -m pip install -r requirements.txt
+python -m streamlit run streamlit_app.py --server.address 127.0.0.1 --browser.gatherUsageStats false
+```
+
+Open `http://127.0.0.1:8501`. The two workspace views are **Business overview**
+and **AI assistant**. Check generated SQL, citations and source records
+before relying on results. Stop the local application with Ctrl+C.
+The separately runnable CLI agent remains available.
 
 ## Project Overview
 
@@ -24,7 +39,9 @@ Models (LLMs), conversational AI, analytical tool calling,
 Retrieval-Augmented Generation (RAG), local text embeddings, semantic
 search, model-assisted query reformulation, controlled multi-step
 agent workflows, restricted natural-language-to-SQL analytics and
-local Model Context Protocol (MCP) integration.
+local Model Context Protocol (MCP) integration. The graphical workspace
+adds a local Streamlit interface with evidence panels, visual analytics
+and session-scoped MCP reuse.
 
 The objective is to transform verified business data into
 accessible, actionable management insights through natural-language
@@ -62,6 +79,7 @@ verified analytical results and receive management recommendations.
 - Expose existing analytical capabilities through a standard local MCP client/server interface.
 - Separate compound business requests and validate targeted SQL scope requirements.
 - Measure local retrieval latency, safely reuse document embeddings and successful exact-input query rewrites, and avoid unnecessary host planning calls.
+- Provide a browser-based local business workspace while preserving read-only data access and evidence inspection.
 - Reduce unsupported AI-generated conclusions.
 - Establish a foundation for enterprise AI applications.
 
@@ -171,6 +189,9 @@ missing records or poor seller performance.
 | Model Context Protocol (MCP) Python SDK | Local stdio server, tool discovery and structured tool invocation |
 | Pydantic | Typed tool argument constraints and validation |
 | asyncio | Asynchronous MCP client orchestration |
+| Streamlit 1.69.0 | Local browser dashboard, chat interface and per-browser session state |
+| Altair 6.4.0 | Color-coded risk charts and guarded SQL category/count visualization |
+| threading, queue and concurrent.futures | Session-scoped MCP transport lifecycle and serialized requests |
 | Git | Local version control |
 | GitHub | Source-code repository and portfolio |
 | Visual Studio Code | Development environment |
@@ -200,7 +221,7 @@ external embedding service is required.
 The current implementation does not require a paid external
 AI API or a cloud-hosted language model.
 
-## System Architecture (Version 0.9.4)
+## Backend System Architecture (Version 0.9.4)
 
 ```mermaid
 flowchart TD
@@ -474,6 +495,11 @@ olist-ai-intelligence-assistant/
 |-- evaluate_mcp_agent.py
 |-- evaluate_reference_evidence.py
 |-- evaluate_live_agent.py
+|-- streamlit_app.py
+|-- streamlit_mcp_bridge.py
+|-- evaluate_streamlit_bridge.py
+|-- .streamlit/
+|   |-- config.toml
 |-- requirements.txt
 |-- .gitignore
 |-- README.md
@@ -513,6 +539,10 @@ olist-ai-intelligence-assistant/
 | evaluate_mcp_agent.py | V0.2.6 deterministic regression suite (111 tests) for routing, cache handling, evidence composition and earlier reliability safeguards using controlled fixtures and mocks |
 | evaluate_reference_evidence.py | V0.1 checks actual read-only SQLite values, seller exports, KPI definitions and selected keyword retrieval |
 | evaluate_live_agent.py | V0.3 selectable live evaluation with evidence, citation and unsupported-data checks, plus host planning and synthesis call counts; actual MCP, Ollama and authorized reference data |
+| streamlit_app.py | Local business overview, AI chat, evidence/SQL inspection, timing, chart population selector and guarded visualizations |
+| streamlit_mcp_bridge.py | Browser-session-owned MCP worker, serialized operations, idle disconnect and existing V0.9.4 host integration |
+| evaluate_streamlit_bridge.py | 14 defined deterministic lifecycle, currency, chart and prompt-budget checks |
+| .streamlit/config.toml | Local-only address, disabled usage statistics and visual theme |
 | requirements.txt | Records Python dependencies |
 | .gitignore | Excludes unnecessary and sensitive local files from Git tracking |
 | README.md | Documents the project |
@@ -1227,6 +1257,146 @@ a complete latest-release rerun and additional unseen-question
 semantic validation remain open.
 
 
+### Graphical intelligence workspace and persistent MCP sessions (Day 11)
+
+The Streamlit workspace is a local browser application over the validated
+V0.9.4 backend, not a second agent implementation. Workspace V0.1 added
+the live dashboard; V0.2 added chat and evidence inspection; V0.3 introduced
+persistent local MCP sessions; V0.4 added the styled dashboard, explicit
+population selector, example-question buttons and guarded SQL charts.
+Workspace V1.0.0-rc1 adds the sidebar connection-status refresh. The
+backend remains V0.9.4, the advanced server remains V0.3.4, and the original
+BI2 submission remains untouched.
+
+```mermaid
+flowchart TD
+    B[Local browser] --> W[Streamlit workspace]
+    W --> D[Business overview]
+    W --> A[AI assistant]
+    D --> S[Session-scoped MCP bridge]
+    A --> S
+    S --> T[Single background thread and async task]
+    T --> H[Existing V0.9.4 host and allowlisted tool discovery]
+    H <-->|Local stdio| M[Advanced MCP server]
+    M --> Q[Restricted read-only SQLite]
+    M --> R[Seller exports and documentary RAG]
+    M --> O[Local Ollama models and existing caches]
+    H --> E[Current-turn evidence and validated answer]
+    E --> W
+```
+
+**Business overview.** The summary cards call only
+`get_order_summary` and `get_seller_summary` through the existing
+advanced MCP server. They require no LLM inference. The bridge checks
+that delivered counts do not exceed all orders, the four seller class
+counts sum to the seller total, and the three assessable class counts
+reconcile with the eligible population. The browser session retains
+the last successful snapshot; Refresh requests current tool results
+and a failed refresh explicitly labels the previous snapshot.
+
+The All sellers / Assessable sellers only selector affects the
+risk chart and its table only. It does not redefine the two share
+cards or change seller classifications. The chart derives count labels
+and tooltip shares from the selected population, with a red/amber/
+green/grey class palette. A delivered-order status count is not
+necessarily the population eligible for a delivery-date KPI.
+
+**Conversational interface.** Streamlit provides a local chat input
+with the same 500-character limit as the agent, four clickable example
+questions, at most 20 displayed turns in browser session state, and
+the host's existing two-turn context limit. Clear conversation removes
+the transcript without disconnecting the MCP session. Each answer
+reuses `collect_evidence` and `generate_answer`; the UI does not
+replace their safeguards or add a new planning model. The answer,
+current-turn citations, source filenames and locations, retrieved
+passages, executed SQL, bounded query result rows, tool limitations
+and stage timings can be inspected. Seller IDs are omitted from
+the ranking evidence preview; if the user requests them, they
+may still appear in the agent answer. Do not publish those outputs.
+SQL visualizations are restricted to untruncated two-column category/
+count results with 2–20 distinct nonempty categories and nonnegative
+integer counts, and approved category column names. A visualization
+is a display of executed data, not proof of SQL semantics.
+BRL dollar signs are escaped in display prose to avoid Streamlit's
+math formatting; stored answers and code spans remain unchanged.
+
+**Session lifecycle.** A browser-session-owned bridge lazily starts
+one local MCP server and discovers its approved schemas once. The
+transport is opened, used and closed in a single async task running
+on a dedicated background thread. Its queue accepts only the dashboard
+and agent-question operations, with at most one in-flight request.
+It retains the existing process-local embedding and exact-input
+rewrite caches while the session is alive. The bridge closes on
+five minutes of idle time, explicit Disconnect, or unhandled
+connection/request failure. Idle expiration is not a request execution
+timeout. A request rejected before dispatch can open a fresh session;
+a dispatched failure is never automatically replayed. Connection
+status is labelled as the state at the last render, not live polling.
+Conversation and connection state are per browser session, not a
+shared application-wide cache. There is no remote MCP deployment
+or public web server; project configuration binds to 127.0.0.1
+and turns off Streamlit usage statistics.
+
+#### Observed local workspace checks
+
+These are manual checks from the development screenshots at the
+specified workspace versions. They are separate from the automated
+CLI test suites and do not establish general model accuracy.
+
+| Workspace | Observed question/check | Evidence (s) | Answer (s) | Total (s) | Observation |
+|---|---|---:|---:|---:|---|
+| 0.1 | Live dashboard | — | — | — | 99,441 total orders; 96,478 marked delivered; 3,095 sellers; 77 high risk; 627 assessable; high-risk shares 12.28% (eligible), 2.49% (all) |
+| 0.2 | Distinct canceled orders | 46.78 | 0.00 | 47.96 | 625; E1; SQL-only fast path |
+| 0.2 | Recorded payment value and limitation | 13.82 | 0.00 | 15.08 | R$ 16,008,872.12, not company revenue or margin; E1 record 17; currency display defect identified |
+| 0.2 | Shipped orders plus eligible denominator | 19.50 | 0.00 | 20.70 | 1,107 and 627; E1 and E2 records 20/21; minimum 30 eligible associations |
+| 0.3 | Payment question, reused connection request 2 | 15.22 | 0.00 | 15.22 | Correct answer, record 17, BRL display repaired |
+| 0.3 | Identical payment question, clear conversation, reused connection request 3 | 0.19 | 0.00 | 0.19 | Same value and documented limitation with the same citation |
+| 0.4 | All/assessable risk chart | — | — | — | 77, 118, 432, 2,468 all; assessable chart excludes insufficient-data sellers |
+| 0.4 | Highest delivered-order-count customer states | 86.22 | 60.83 | 147.05 | SP 40,501; RJ 12,350; MG 11,354; agent output matches prior independent reference counts |
+| 0.4 | Unsupported 2017 annual net profit | 26.91 | 0.00 | 26.91 | Refused unsupported profit calculation and distinguished customer payments |
+
+The exact repeat payment request was approximately 98.75% lower
+latency (15.22 to 0.19 seconds, approximately 80.1 times the latency
+ratio). It was one observed same-session repeat with unchanged
+answer and source, not a representative end-to-end benchmark.
+The UI shows connection reuse and stage time; it does not itself
+prove a specific cache hit without checking the backend diagnostics.
+The 147.05-second ranking question shows that unfamiliar SQL and
+LLM synthesis can still take multiple minutes on CPU. Zero seconds
+at the answer stage means a structured or fast path avoided an
+additional synthesis model call at displayed timing precision; it
+does not exclude server-side SQL or rewrite inference.
+
+The bridge evaluator defines 14 deterministic checks for connection
+reuse, per-session isolation, bounded history, invalid input,
+timeout/close, concurrent request rejection, failure without replay,
+currency formatting, reconciliation, chart population/denominator,
+guarded SQL chart applicability and example-prompt limits. The
+fixture-based checks were first exercised during development with
+frontend/transport stubs. The Day 11 V1.0.0-rc1 local run then passed
+all 14 bridge tests in the installed Streamlit/Altair environment,
+including real Altair chart-spec validation. The manually observed
+dashboard charts rendered on the local laptop; the SQL-derived chart
+was not visually inspected in the captured state-ranking screenshot
+because the evidence panel was collapsed. The V1.0.0-rc1 status
+refresh is a presentation-only change; a candidate browser smoke
+check remains open.
+
+| Day 11 release-candidate automated check | Ran | Passed | Failures/errors | Test-run seconds |
+|---|---:|---:|---:|---:|
+| Streamlit MCP bridge and chart checks | 14 | 14 | 0 | 0.247 |
+| MCP agent deterministic regression (V0.2.6) | 111 | 111 | 0 | 0.759 |
+| Actual read-only reference evidence (V0.1) | 12 | 12 | 0 | 1.858 |
+| Total | 137 | 137 | 0 | 2.864 |
+
+Dependency compatibility check: no broken requirements found.
+Python compilation completed without reported errors. Bridge and host
+regression checks simulate model/transport calls; the actual-reference
+suite queries the authorized data and documents without LLM inference.
+The combined test-method count is not a measure of general AI accuracy.
+A full five-case live rerun on one release revision is still open.
+
+
 ## Example Business Questions
 
 - How many sellers are classified as high risk?
@@ -1267,6 +1437,7 @@ general keyword-based routing rules.
 - The required Qwen model
 - The Nomic embedding model for advanced retrieval and comparative tests
 - Python MCP SDK 2.4.1 for the local MCP applications (tested with Python 3.13.14)
+- Streamlit 1.69.0 and Altair 6.4.0 for the graphical workspace (tested installation; no extra AI provider)
 - An authorised copy of the processed BI2 seller performance dataset
 - Authorised local copies of the KPI dictionary and README documentation for RAG
 - An authorised separate SQLite reference database for Text-to-SQL
@@ -1325,11 +1496,12 @@ python -m pip install -r requirements.txt
 ```
 
 For the MCP stage, the tested Python MCP SDK version is 2.4.1,
-with Pydantic 2.14.4 in the observed environment. Verify that the
+with Pydantic 2.14.4 in the observed environment. The graphical
+workspace uses Streamlit 1.69.0 and Altair 6.4.0. Verify that the
 active environment contains the required packages:
 
 ```powershell
-python -m pip show mcp
+python -m pip show mcp streamlit altair
 python -m pip check
 ```
 
@@ -1491,6 +1663,24 @@ available locally. Read the generated SQL, tool output and source
 register before relying on an answer. Type `exit` to close the
 assistant and its local MCP connection.
 
+### Run the Local Graphical Workspace
+
+```powershell
+python -m py_compile streamlit_app.py streamlit_mcp_bridge.py evaluate_streamlit_bridge.py
+python evaluate_streamlit_bridge.py
+python -m streamlit run streamlit_app.py --server.address 127.0.0.1 --browser.gatherUsageStats false
+```
+
+Use the **Business overview** for actual reference summaries and
+the **AI assistant** for business questions. The evidence expander
+displays the current-turn database/document sources and optionally
+a guarded SQL count chart. The sidebar can refresh the dashboard,
+clear the conversation and disconnect the session.
+The evaluator runs without real model inference or external data
+calls. The normal application requires the local MCP backend,
+authorized data, and Ollama for model-dependent questions.
+Do not use the Streamlit Deploy button to publish reference data.
+
 ### Run Semantic Retrieval and Query Reformulation Independently
 
 ```powershell
@@ -1638,6 +1828,7 @@ Safety measures include:
 - Single-statement execution, bounded results and query-progress interruption.
 - Targeted calendar-date SQL validation before execution for applicable questions.
 - An explicit MCP tool allowlist and validated input schemas over local stdio.
+- Browser workspace binds to loopback, disables Streamlit usage statistics through project configuration, retains only bounded browser-session chat, and closes idle MCP connections. The UI is not authenticated or independently security-audited.
 - Per-clause evidence requirements and bounded status-only SQL scope validation, with rejected plans not executed.
 - No arbitrary command, file-browser, database-write or remote tool is exposed by the MCP server.
 
@@ -1789,9 +1980,31 @@ should not be committed. Check staged changes before publishing.
 - Two targeted live mixed cases passed, both with zero host planning
   and answer-synthesis model calls. Full latest-version rerun remains open.
 
+### Workspace V1.0.0-rc1 - Graphical Intelligence Application (Day 11)
+
+- Added a live summary dashboard, local AI chat, evidence source and SQL
+  inspection, bounded transcript and response-time tracking.
+- Introduced a serialized per-browser MCP worker and explicit idle
+  cleanup, preserving the existing V0.9.4 backend and process-local caches.
+- Added a population-aware risk chart, guarded category/count SQL
+  charts, example-question buttons, local theme and BRL display fix.
+- Observed a 0.19-second repeat payment query after a 15.22-second
+  initial payment query in the same reused connection; broader
+  questions remain slower.
+- Passed 14/14 workspace integration/visualization regression checks, 111/111 deterministic backend checks and 12/12 actual reference checks locally.
+  Full latest-version live backend evaluation is still open.
+
 ## Current Development Status
 
-Version 0.9.4 - Local MCP-enabled learning prototype integrating restricted Text-to-SQL, seller analytics, advanced retrieval, citation validation, narrow structured evidence composition, persistent document embedding reuse, bounded exact-input reformulation caching and conservative direct planning. The local milestone passed 111 deterministic checks and two selected live checks; broader live and semantic validation, comprehensive performance evaluation and the application UI remain open.
+Workspace V1.0.0-rc1 - Local browser-based business intelligence
+release candidate on the unchanged V0.9.4 MCP agent. The workspace
+includes live reference KPIs, population-aware risk visualization,
+chat, evidence panels, and reusable local MCP sessions. Backend
+reliability and performance have been tested at development milestones;
+all 137 non-live-model test methods passed in the Day 11 candidate run;
+the full five-case latest-version live rerun, unseen-question semantic
+validation, candidate smoke checks and publication permission review
+remain open.
 
 | Capability | Status |
 |---|---|
@@ -1822,7 +2035,9 @@ Version 0.9.4 - Local MCP-enabled learning prototype integrating restricted Text
 | Documented measure-dependency retrieval | Exact named measures and explicit dependencies prioritized; multi-topic coverage remains bounded |
 | Performance optimization | Implemented validated persistent index, memory LRU rewrite cache, measured isolated retrieval and conservative direct routing; comprehensive controlled end-to-end measurement pending |
 | Model Context Protocol integration | Implemented locally; four-tool client six checks passed, five-tool advanced agent live mixed regression passed |
-| Graphical user interface | Planned |
+| Graphical user interface | Implemented local Streamlit workspace; dashboard, chart selector, SQL/RAG/combined/unsupported answers observed; candidate and SQL chart smoke checks pending |
+| Persistent UI MCP session | Implemented; live connection reuse and 0.19-second exact-repeat payment question observed |
+| Workspace regression tests | 14/14 passed in the installed Streamlit/Altair environment; 137/137 across the three non-live-model suites |
 | Business workflow automation | Planned |
 | AI-assisted development integration | Planned |
 
@@ -1846,7 +2061,8 @@ Version 0.9.4 - Local MCP-enabled learning prototype integrating restricted Text
 - The copied documentation can contain historical limitations or unverified live Power BI results; it must not be interpreted as a current production-system status.
 - The local model can have latency and context limitations. Some code-editor warnings remain unreviewed.
 - Conversation memory is temporary.
-- The application currently uses a local command-line interface.
+- The local Streamlit browser workspace and CLI are available. The workspace is not an authenticated or production deployment; browser session state is temporary and the connection-status caption reflects the last render, not continuous polling.
+- The guarded SQL chart only displays supported category/count shapes, not arbitrary business visualizations. The chart selector affects the risk chart/table only. Complex or unfamiliar questions can still be slow; 0.19 seconds is a single exact-repeat observation, not an SLA.
 - Authorised reference copies of the processed BI2 export, documentation and SQLite database are required to reproduce all results.
 - Executed SQL may use incorrect joins, filters, grain, date handling or aggregation even when it is safe to run. The targeted calendar-date guard is not a general SQL correctness proof.
 - Missing declared foreign keys and mostly unspecified column types require careful independent validation of relationships and conversions.
@@ -1907,8 +2123,11 @@ and explicit approval where appropriate.
 
 ### Graphical User Interface
 
-Develop an interactive application interface containing
-business metrics, chat functionality and analytical visualisations.
+The local dashboard, AI chat and analytical visualization workspace
+is implemented. Complete candidate smoke checks, improve accessibility
+and responsiveness, and expand evidence-backed analytics only where
+validated. Public hosting and external system integration require
+separate authorization, review and security work.
 
 ### AI-Assisted Software Development
 
@@ -1940,6 +2159,8 @@ The learning approach emphasises:
 - Discovering and invoking allowlisted capabilities through a local MCP client/server interface
 - Separating protocol success from analytical correctness and grounded-answer quality
 - Measuring latency by stage, implementing cache invalidation and LRU reuse, and distinguishing host routing from server inference
+- Building a local Streamlit interface and managing an asynchronous MCP connection lifecycle without weakening existing evidence controls
+- Distinguishing a warm repeated request from cold or novel model inference
 - Applying responsible AI development practices
 - Documenting progress through version control
 - Understanding the limitations of AI-generated information
