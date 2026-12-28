@@ -1,25 +1,30 @@
-"""Deterministic regression tests for the V0.9.3.3 MCP agent.
+"""Deterministic regression tests for the V0.9.4 MCP agent and V0.3.4 cache-enabled server.
 V0.1 baseline tests retained; additional V0.2 reliability regressions.
 
 Run: python evaluate_mcp_agent.py
-No Ollama calls, live MCP connections, reference-data reads, or file writes
-are needed for these tests. Mocked responses exercise real host/server
+No Ollama calls, live MCP connections or reference-data reads are needed.
+Cache tests use fictional vectors and temporary file writes only. Mocked responses exercise real host/server
 functions; passing is not evidence that the LLM answers unseen questions
 correctly. Live data and model evaluation are a separate stage.
 """
 
 import copy
 import io
+import json
+import tempfile
+from pathlib import Path
 import sys
 import time
 import unittest
 from contextlib import ExitStack, redirect_stdout, redirect_stderr
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import ask_olist_agent_mcp_advanced as agent
 import olist_mcp_server_advanced as server
 import evaluate_live_agent as live
+import embedding_cache as cache
+import query_reformulation as rewrite
 from text_to_sql import CalendarDateQueryRejected, validate_calendar_date_contract
 
 
@@ -245,8 +250,8 @@ class RetrievalTests(unittest.TestCase):
         ranked = [("fixture semantic", dict(PASSAGE_FIXTURE, title=f"Result {i}",
                                           location=f"Data record {i + 1}"))
                   for i in range(4)]
-        with patch.object(server, "knowledge", [PASSAGE_FIXTURE]), \
-             patch.object(server, "semantic_index", object()), \
+        with patch.object(server, "load_knowledge", return_value=[PASSAGE_FIXTURE]), \
+             patch.object(server, "get_cached_index", return_value=(object(), None, "memory_hit")), \
              patch.object(server, "advanced_search", return_value=ranked):
             answer = server.search_knowledge("Fixture query", limit=2)
         self.assertEqual(answer["retrieval_method"], "advanced_semantic_and_keyword")
@@ -254,10 +259,9 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual(len(answer["passages"]), 2)
 
     def test_retrieval_fallback_is_explicit(self):
-        with patch.object(server, "knowledge", [PASSAGE_FIXTURE]), \
+        with patch.object(server, "load_knowledge", return_value=[PASSAGE_FIXTURE]), \
              patch.object(server, "semantic_index", None), \
-             patch.object(server, "build_semantic_index",
-                          side_effect=RuntimeError("Simulated embedding failure")), \
+             patch.object(server, "get_cached_index", side_effect=RuntimeError("Simulated embedding failure")), \
              patch.object(server, "retrieve_passages",
                           return_value=[PASSAGE_FIXTURE]) as keyword:
             answer = server.search_knowledge("Fixture query", limit=1)
@@ -574,8 +578,8 @@ class DependencyCoverageTests(unittest.TestCase):
 
     def test_fallback_also_follows_catalogue_denominator(self):
         other, ratio, target, distractor = self.fixtures()
-        with patch.object(server, "knowledge", [other, ratio, target, distractor]), \
-             patch.object(server, "semantic_index", object()), \
+        with patch.object(server, "load_knowledge", return_value=[other, ratio, target, distractor]), \
+             patch.object(server, "get_cached_index", return_value=(object(), None, "memory_hit")), \
              patch.object(server, "advanced_search", side_effect=RuntimeError("fixture failure")), \
              patch.object(server, "retrieve_passages", return_value=[other, ratio]):
             evidence = server.search_knowledge("Problem Share of Eligible Entities", limit=3)
@@ -866,11 +870,577 @@ class ExtendedCompositionTests(unittest.IsolatedAsyncioTestCase):
                 self.document_question, evidence, [], {"search_knowledge"}))
 
 
+
+class EmbeddingCacheTests(unittest.TestCase):
+    """Fictional vectors and temporary cache files, never actual Ollama/data."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / "cache" / "semantic.json"
+        self.docs = [
+            dict(PASSAGE_FIXTURE, title="Fixture A", text="First distinct fixture text"),
+            dict(PASSAGE_FIXTURE, title="Fixture B", location="Data record 2",
+                 text="Second distinct fixture text"),
+        ]
+        self.digest = patch.object(cache, "embedding_model_digest", return_value="a" * 64)
+        self.model = self.digest.start()
+        self.addCleanup(self.digest.stop)
+        self.builder = Mock(side_effect=self.build)
+
+    @staticmethod
+    def build(passages, report=False):
+        result = []
+        for i, passage in enumerate(passages):
+            vector = [0.0] * cache.semantic.EMBEDDING_DIMENSIONS
+            vector[i % len(vector)] = 1.0
+            result.append({"passage": passage, "embedding": vector})
+        return result
+
+    def get(self, docs=None, **kwargs):
+        return cache.get_cached_index(
+            self.docs if docs is None else docs, builder=self.builder,
+            cache_path=self.path, **kwargs)
+
+    def test_create_disk_cache_without_document_text(self):
+        index, identity, status = self.get()
+        self.assertEqual(status, "rebuilt_and_saved")
+        self.builder.assert_called_once()
+        raw = self.path.read_text(encoding="utf-8")
+        payload = json.loads(raw)
+        self.assertNotIn("First distinct fixture text", raw)
+        self.assertNotIn("Fixture A", raw)
+        self.assertNotIn("fixture_document.csv", raw)
+        self.assertEqual(set(payload), {"identity", "vectors", "vectors_sha256"})
+        self.assertEqual(payload["identity"], identity)
+        self.assertEqual(len(index), len(self.docs))
+
+    def test_disk_hit_uses_fresh_document_objects_no_embedding_build(self):
+        original, _, _ = self.get()
+        self.builder.reset_mock()
+        fresh_docs = copy.deepcopy(self.docs)
+        index, _, status = self.get(fresh_docs)
+        self.assertEqual(status, "disk_hit")
+        self.builder.assert_not_called()
+        self.assertEqual(original, index)
+        self.assertIs(index[0]["passage"], fresh_docs[0])
+
+    def test_memory_hit_uses_current_document_objects_without_disk_read(self):
+        index, identity, _ = self.get()
+        self.builder.reset_mock()
+        current = copy.deepcopy(self.docs)
+        with patch.object(cache, "read_disk_cache", side_effect=AssertionError("disk read")):
+            result, _, status = self.get(current, previous_index=index,
+                                         previous_identity=identity)
+        self.assertEqual(status, "memory_hit")
+        self.builder.assert_not_called()
+        self.assertIs(result[0]["passage"], current[0])
+
+    def test_modified_text_or_source_metadata_invalidates_memory_and_disk(self):
+        index, identity, _ = self.get()
+        mutated = copy.deepcopy(self.docs)
+        mutated[0]["text"] = "Changed text with the same title and location"
+        self.builder.reset_mock()
+        result, new_identity, status = self.get(mutated, previous_index=index,
+                                                previous_identity=identity)
+        self.assertEqual(status, "rebuilt_and_saved")
+        self.assertNotEqual(identity, new_identity)
+        self.builder.assert_called_once()
+        self.assertEqual(result[0]["passage"]["text"], mutated[0]["text"])
+        mutated[0]["location"] = "Data record 99"
+        _, next_identity, status = self.get(mutated)
+        self.assertEqual(status, "rebuilt_and_saved")
+        self.assertNotEqual(next_identity, new_identity)
+
+    def test_order_change_invalidates(self):
+        _, old_identity, _ = self.get()
+        _, identity, status = self.get(list(reversed(self.docs)))
+        self.assertEqual(status, "rebuilt_and_saved")
+        self.assertNotEqual(old_identity, identity)
+
+    def test_model_digest_change_invalidates(self):
+        index, identity, _ = self.get()
+        self.model.return_value = "b" * 64
+        self.builder.reset_mock()
+        _, new_identity, status = self.get(previous_index=index, previous_identity=identity)
+        self.assertEqual(status, "rebuilt_and_saved")
+        self.assertNotEqual(identity, new_identity)
+        self.builder.assert_called_once()
+
+    def test_embedding_implementation_change_invalidates(self):
+        source = Path(self.temp.name) / "fixture_semantic.py"
+        source.write_text("# embedding implementation one", encoding="utf-8")
+        with patch.object(cache.semantic, "__file__", str(source)):
+            _, identity, _ = self.get()
+            source.write_text("# embedding implementation two", encoding="utf-8")
+            _, new_identity, status = self.get()
+        self.assertEqual(status, "rebuilt_and_saved")
+        self.assertNotEqual(identity, new_identity)
+
+    def test_stale_format_version_invalidates(self):
+        self.get()
+        with patch.object(cache, "CACHE_VERSION", cache.CACHE_VERSION + 1):
+            _, _, status = self.get()
+        self.assertEqual(status, "rebuilt_and_saved")
+
+    def test_unavailable_model_digest_disables_all_cache_reuse(self):
+        index, identity, _ = self.get()
+        original_cache = self.path.read_bytes()
+        self.model.return_value = None
+        self.builder.reset_mock()
+        with patch.object(cache, "read_disk_cache", side_effect=AssertionError("disk read")):
+            _, current_identity, status = self.get(previous_index=index,
+                                                   previous_identity=identity)
+        self.assertEqual(status, "uncached")
+        self.assertIsNone(current_identity)
+        self.builder.assert_called_once()
+        self.assertEqual(self.path.read_bytes(), original_cache)
+
+    def test_corrupt_json_falls_back_to_rebuild(self):
+        self.get()
+        self.path.write_text("invalid json", encoding="utf-8")
+        _, _, status = self.get()
+        self.assertEqual(status, "rebuilt_and_saved")
+        json.loads(self.path.read_text(encoding="utf-8"))
+
+    def test_valid_shape_with_invalid_checksum_rebuilds(self):
+        self.get()
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        # Change only a valid normalized vector, keep the old checksum.
+        data["vectors"][0] = list(reversed(data["vectors"][0]))
+        self.path.write_text(json.dumps(data), encoding="utf-8")
+        _, _, status = self.get()
+        self.assertEqual(status, "rebuilt_and_saved")
+
+    def test_wrong_dimension_nonfinite_zero_or_boolean_vectors_rebuild(self):
+        for fault in ("dimension", "nan", "norm", "bool", "count"):
+            with self.subTest(fault=fault):
+                self.get()
+                data = json.loads(self.path.read_text(encoding="utf-8"))
+                vectors = data["vectors"]
+                if fault == "dimension":
+                    vectors[0].pop()
+                elif fault == "nan":
+                    vectors[0][0] = float("nan")
+                elif fault == "norm":
+                    vectors[0] = [0.0] * len(vectors[0])
+                elif fault == "bool":
+                    vectors[0][0] = True
+                else:
+                    vectors.pop()
+                self.path.write_text(json.dumps(data), encoding="utf-8")
+                _, _, status = self.get()
+                self.assertEqual(status, "rebuilt_and_saved")
+
+    def test_failed_write_preserves_usable_fresh_index(self):
+        with patch.object(cache, "write_disk_cache", return_value=False):
+            index, identity, status = self.get()
+        self.assertEqual(status, "rebuilt_not_saved")
+        self.assertEqual(len(index), len(self.docs))
+        self.assertIsNotNone(identity)
+        self.assertFalse(self.path.exists())
+
+    def test_model_changes_during_build_rejects_without_writing(self):
+        self.model.side_effect = ["a" * 64, "b" * 64]
+        with self.assertRaises(RuntimeError):
+            self.get()
+        self.assertFalse(self.path.exists())
+
+    def test_failed_embedding_build_never_writes_cache(self):
+        self.builder.side_effect = ValueError("fixture embedding failure")
+        with self.assertRaises(ValueError):
+            self.get()
+        self.assertFalse(self.path.exists())
+
+    def test_oversized_cache_rejected(self):
+        self.path.parent.mkdir()
+        self.path.write_bytes(b"x" * 513)
+        identity = cache.cache_identity(self.docs)
+        with patch.object(cache, "MAX_CACHE_BYTES", 512):
+            index, reason = cache.read_disk_cache(self.path, identity, self.docs)
+        self.assertIsNone(index)
+        self.assertEqual(reason, "oversized_cache")
+
+
+class ModelDigestTests(unittest.TestCase):
+    def response(self, models):
+        session = Mock()
+        response = Mock()
+        response.json.return_value = {"models": models}
+        session.get.return_value = response
+        manager = Mock()
+        manager.__enter__ = Mock(return_value=session)
+        manager.__exit__ = Mock(return_value=False)
+        return manager, session
+
+    def test_exact_model_tag_and_local_metadata_request(self):
+        model = cache.semantic.EMBEDDING_MODEL
+        manager, session = self.response([
+            {"name": "unrelated-model", "digest": "b" * 64},
+            {"name": model, "model": model, "digest": "a" * 64},
+        ])
+        with patch.object(cache.requests, "Session", return_value=manager):
+            self.assertEqual(cache.embedding_model_digest(), "a" * 64)
+        self.assertFalse(session.trust_env)
+        session.get.assert_called_once_with(cache.MODEL_LIST_URL,
+                                           timeout=cache.MODEL_CHECK_TIMEOUT,
+                                           allow_redirects=False)
+
+    def test_missing_ambiguous_or_malformed_model_digest_not_reused(self):
+        tag = cache.semantic.EMBEDDING_MODEL
+        for models in ([], [{"name": tag, "digest": "not a digest"}],
+                       [{"name": tag, "digest": "a" * 64},
+                        {"name": tag, "digest": "b" * 64}]):
+            manager, _ = self.response(models)
+            with self.subTest(models=len(models)), patch.object(
+                    cache.requests, "Session", return_value=manager):
+                self.assertIsNone(cache.embedding_model_digest())
+
+
+class FreshCatalogueTests(unittest.TestCase):
+    def test_each_search_reloads_catalogue_and_passes_previous_index_identity(self):
+        first = [dict(PASSAGE_FIXTURE)]
+        second = [dict(PASSAGE_FIXTURE, text="Updated current reference text")]
+        index1, index2 = object(), object()
+        id1, id2 = {"fixture": "one"}, {"fixture": "two"}
+        with patch.object(server, "knowledge", None), \
+             patch.object(server, "semantic_index", None), \
+             patch.object(server, "semantic_identity", None), \
+             patch.object(server, "load_knowledge", side_effect=[first, second]) as load, \
+             patch.object(server, "get_cached_index", side_effect=[
+                 (index1, id1, "rebuilt_and_saved"), (index2, id2, "rebuilt_and_saved")]) as cached, \
+             patch.object(server, "advanced_search", side_effect=[
+                 [("fixture", first[0])], [("fixture", second[0])]]):
+            a = server.search_knowledge("Fixture 1", limit=1)
+            b = server.search_knowledge("Fixture 2", limit=1)
+        self.assertEqual(load.call_count, 2)
+        self.assertEqual(cached.call_args_list[1].args[0], second)
+        self.assertIs(cached.call_args_list[1].kwargs["previous_index"], index1)
+        self.assertEqual(cached.call_args_list[1].kwargs["previous_identity"], id1)
+        self.assertEqual(a["passages"][0]["text"], first[0]["text"])
+        self.assertEqual(b["passages"][0]["text"], second[0]["text"])
+        self.assertEqual(b["embedding_index_status"], "rebuilt_and_saved")
+
+
+class ReformulationCacheTests(unittest.TestCase):
+    """Test exact-input, memory-only caching without actual model calls."""
+
+    def setUp(self):
+        rewrite.clear_reformulation_cache()
+        self.addCleanup(rewrite.clear_reformulation_cache)
+        self.docs = [{"title": "Fixture total"}, {"title": "Fixture eligible"}]
+        self.question = "What is the total?"
+        self.digest = self.enterContext(patch.object(
+            rewrite, "get_reformulation_model_digest", return_value="a" * 64))
+        self.request = self.enterContext(patch.object(
+            rewrite, "request_reformulation", return_value="Fixture total"))
+
+    def test_exact_repeat_only_calls_inference_once(self):
+        first = rewrite.reformulate_query(self.question, self.docs)
+        second = rewrite.reformulate_query(self.question, self.docs)
+        self.assertEqual(first, second)
+        self.request.assert_called_once()
+        self.assertEqual(len(rewrite._reformulation_cache), 1)
+
+    def test_different_original_question_is_not_a_hit(self):
+        rewrite.reformulate_query(self.question, self.docs)
+        rewrite.reformulate_query("What is the eligible total?", self.docs)
+        self.assertEqual(self.request.call_count, 2)
+
+    def test_changed_catalogue_invalidates(self):
+        rewrite.reformulate_query(self.question, self.docs)
+        rewrite.reformulate_query(self.question, self.docs + [{"title": "New KPI"}])
+        self.assertEqual(self.request.call_count, 2)
+
+    def test_catalogue_order_does_not_change_effective_prompt(self):
+        rewrite.reformulate_query(self.question, self.docs)
+        rewrite.reformulate_query(self.question, self.docs[::-1])
+        self.request.assert_called_once()
+
+    def test_changed_model_digest_invalidates(self):
+        rewrite.reformulate_query(self.question, self.docs)
+        self.digest.return_value = "b" * 64
+        rewrite.reformulate_query(self.question, self.docs)
+        self.assertEqual(self.request.call_count, 2)
+
+    def test_changed_model_tag_invalidates(self):
+        rewrite.reformulate_query(self.question, self.docs)
+        with patch.object(rewrite, "MODEL", "fictional-model"):
+            rewrite.reformulate_query(self.question, self.docs)
+        self.assertEqual(self.request.call_count, 2)
+
+    def test_request_options_and_prompt_invalidate(self):
+        payload = {"model": "fixture", "options": {"temperature": 0.1},
+                   "messages": [{"role": "system", "content": "Original"}]}
+        rewrite.cached_reformulation(payload)
+        changed = copy.deepcopy(payload)
+        changed["options"]["temperature"] = 0.2
+        rewrite.cached_reformulation(changed)
+        changed["messages"][0]["content"] = "Updated"
+        rewrite.cached_reformulation(changed)
+        self.assertEqual(self.request.call_count, 3)
+
+    def test_unavailable_digest_never_reuses_previous_rewrite(self):
+        rewrite.reformulate_query(self.question, self.docs)
+        self.digest.return_value = None
+        self.request.return_value = "New uncached rewrite"
+        self.assertEqual(rewrite.reformulate_query(self.question, self.docs),
+                         "New uncached rewrite")
+        self.assertEqual(self.request.call_count, 2)
+        self.assertNotIn("New uncached rewrite", rewrite._reformulation_cache.values())
+
+    def test_digest_change_during_inference_does_not_cache(self):
+        self.digest.side_effect = ["a" * 64, "b" * 64, "b" * 64, "b" * 64]
+        rewrite.reformulate_query(self.question, self.docs)
+        self.assertFalse(rewrite._reformulation_cache)
+        rewrite.reformulate_query(self.question, self.docs)
+        self.assertEqual(self.request.call_count, 2)
+
+    def test_failed_inference_is_not_cached(self):
+        self.request.side_effect = [RuntimeError("fixture failure"), "Fixture total"]
+        with self.assertRaises(RuntimeError):
+            rewrite.reformulate_query(self.question, self.docs)
+        self.assertFalse(rewrite._reformulation_cache)
+        self.assertEqual(rewrite.reformulate_query(self.question, self.docs),
+                         "Fixture total")
+
+    def test_invalid_rewrite_is_not_cached(self):
+        for bad in (None, "", "x" * 251, ["bad"]):
+            self.request.return_value = bad
+            with self.assertRaises(ValueError):
+                rewrite.reformulate_query(self.question, self.docs)
+            self.assertFalse(rewrite._reformulation_cache)
+
+    def test_lru_limit_and_recent_hit_refresh(self):
+        with patch.object(rewrite, "REFORMULATION_CACHE_LIMIT", 2):
+            for q in ("A", "B", "A", "C", "A"):
+                rewrite.reformulate_query(q, self.docs)
+            self.assertEqual(self.request.call_count, 3)
+            self.assertEqual(len(rewrite._reformulation_cache), 2)
+            rewrite.reformulate_query("B", self.docs)
+            self.assertEqual(self.request.call_count, 4)
+
+    def test_clearing_rewrite_cache_requires_inference(self):
+        rewrite.reformulate_query(self.question, self.docs)
+        rewrite.clear_reformulation_cache()
+        rewrite.reformulate_query(self.question, self.docs)
+        self.assertEqual(self.request.call_count, 2)
+
+    def test_cached_result_is_normalized_and_key_not_raw_question(self):
+        self.request.return_value = "  Fixture   total  "
+        self.assertEqual(rewrite.reformulate_query(self.question, self.docs),
+                         "Fixture total")
+        key = next(iter(rewrite._reformulation_cache))
+        self.assertRegex(key, r"^[a-f0-9]{64}$")
+        self.assertNotIn(self.question, key)
+
+
+class RewriteModelDigestTests(unittest.TestCase):
+    def test_exact_tag_lookup_is_local_and_no_redirects(self):
+        response = Mock()
+        response.json.return_value = {"models": [
+            {"name": "other", "digest": "b" * 64},
+            {"name": "fixture", "digest": "sha256:" + "A" * 64},
+        ]}
+        session = Mock()
+        session.get.return_value = response
+        manager = Mock()
+        manager.__enter__ = Mock(return_value=session)
+        manager.__exit__ = Mock(return_value=False)
+        with patch.object(rewrite.requests, "Session", return_value=manager):
+            self.assertEqual(rewrite.get_reformulation_model_digest("fixture"), "a" * 64)
+        self.assertFalse(session.trust_env)
+        session.get.assert_called_once_with(
+            rewrite.MODEL_LIST_URL, timeout=rewrite.MODEL_CHECK_TIMEOUT,
+            allow_redirects=False)
+
+    def test_missing_ambiguous_or_malformed_identity_disables_cache(self):
+        response = Mock()
+        session = Mock()
+        session.get.return_value = response
+        manager = Mock()
+        manager.__enter__ = Mock(return_value=session)
+        manager.__exit__ = Mock(return_value=False)
+        for payload in (
+            {}, {"models": [{"name": "other", "digest": "a" * 64}]},
+            {"models": [{"name": "fixture", "digest": "bad"}]},
+            {"models": [{"name": "fixture", "digest": "a" * 64}] * 2},
+        ):
+            response.json.return_value = payload
+            with patch.object(rewrite.requests, "Session", return_value=manager):
+                self.assertIsNone(rewrite.get_reformulation_model_digest("fixture"))
+
+
+class DirectPlanningTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        client = SimpleNamespace(list_tools=AsyncMock(return_value=SimpleNamespace(
+            tools=fake_discovery())))
+        self.tools, self.schemas = await agent.discover_tools(client)
+
+    def plan(self, question, history=None, required=None, schemas=None):
+        return agent.direct_evidence_plan(
+            question, history or [],
+            agent.scoped_required_tools(question) if required is None else required,
+            self.schemas if schemas is None else schemas)
+
+    def test_explicit_status_count_preserves_original(self):
+        q = "Using SQLite, how many distinct historical orders have the status approved? Return the count."
+        calls = self.plan(q)
+        self.assertEqual(calls, [tool_call("query_database", {"question": q})])
+
+    def test_mixed_reference_and_sql_preserve_separate_scopes(self):
+        q = ("Using SQLite, how many distinct orders have the status processing? "
+             "Also explain the denominator of the high-risk share of all sellers according to the KPI dictionary. "
+             "Cite both sources.")
+        calls = self.plan(q)
+        self.assertEqual([x["function"]["name"] for x in calls],
+                         ["query_database", "search_knowledge"])
+        self.assertEqual(calls[0]["function"]["arguments"]["question"],
+                         "Using SQLite, how many distinct orders have the status processing")
+        self.assertIn("denominator", calls[1]["function"]["arguments"]["query"])
+        self.assertEqual(calls[1]["function"]["arguments"]["limit"], 3)
+
+    def test_explicit_reference_only_can_route(self):
+        q = "What is the numerator of the documented late delivery rate according to the KPI dictionary?"
+        calls = self.plan(q)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["function"]["name"], "search_knowledge")
+
+    def test_explicit_baseline_preserves_question(self):
+        q = live.CASES["document-payment"]["question"]
+        self.assertEqual(self.plan(q), [tool_call("search_knowledge", {"query": q, "limit": 3})])
+
+    def test_rank_picks_requested_classes_and_limit(self):
+        q = ("For moderate-risk and high-risk sellers, show the top three sellers in each "
+             "group by eligible association count (report the count and risk class, not seller IDs). "
+             "Also explain the documented classification thresholds for both risk groups. "
+             "Cite the supporting documentation and tool results.")
+        calls = self.plan(q)
+        self.assertEqual(calls[:2], [
+            tool_call("get_top_sellers", {"risk_class": "MODERATE_RISK", "limit": 3}),
+            tool_call("get_top_sellers", {"risk_class": "HIGH_RISK", "limit": 3})
+        ])
+        self.assertEqual(calls[2]["function"]["name"], "search_knowledge")
+        self.assertIn("moderate-risk and high-risk", calls[2]["function"]["arguments"]["query"])
+
+    def test_history_and_missing_discovery_disable_direct_plan(self):
+        q = live.CASES["sql-canceled-count"]["question"]
+        self.assertIsNone(self.plan(q, history=[{"question": "Older", "answer": "Older"}]))
+        self.assertIsNone(self.plan(q, schemas={}))
+        self.assertIsNone(self.plan(q, required={"query_database", "search_knowledge"}))
+
+    def test_unrecognized_or_filtered_requests_keep_model_path(self):
+        questions = [
+            MIXED,
+            LATE,
+            live.CASES["unsupported-profit"]["question"],
+            "Using SQLite, how many distinct orders have the status delivered in 2018?",
+            "Using SQLite, how many distinct orders have the status delivered? Also recommend actions.",
+            "Using SQLite, how many distinct orders have the status canceled? How many shipped?",
+            "According to the KPI dictionary, what is the exact verified unfiltered payment value? Explain why it changed.",
+            "Please help with the previous result.",
+            "For high-risk and moderate-risk sellers, show the top 30 sellers in each group by eligible order count (report the count and risk class, not seller IDs). Also explain the documented classification thresholds for both risk groups.",
+        ]
+        for q in questions:
+            with self.subTest(question=q):
+                self.assertIsNone(self.plan(q))
+
+    async def test_sql_direct_call_uses_same_parser_and_context(self):
+        q = live.CASES["sql-canceled-count"]["question"]
+        client = fake_client(result(dict(SQL_FIXTURE, status="executed")))
+        with patch.object(agent, "call_ollama") as planner, \
+             patch.object(agent, "parse_tool_call", side_effect=fake_parse) as parser:
+            evidence, failures, required = await agent.collect_evidence(
+                client, q, [], self.tools, self.schemas)
+        planner.assert_not_called()
+        parser.assert_called_once_with(tool_call("query_database", {"question": q}), self.schemas)
+        client.call_tool.assert_awaited_once_with(
+            "query_database", {"question": q, "original_question": q})
+        self.assertEqual(required, {"query_database"})
+        self.assertEqual(failures, [])
+        self.assertEqual(evidence["E1"]["result"]["rows"], SQL_FIXTURE["rows"])
+
+    async def test_mixed_direct_calls_keep_full_original_and_focused_sql(self):
+        q = live.CASES["mixed-eligible-share"]["question"]
+        client = fake_client(result(dict(SQL_FIXTURE, status="executed")),
+                             result(KNOWLEDGE_FIXTURE))
+        with patch.object(agent, "call_ollama") as planner, \
+             patch.object(agent, "parse_tool_call", side_effect=fake_parse):
+            evidence, failures, required = await agent.collect_evidence(
+                client, q, [], self.tools, self.schemas)
+        planner.assert_not_called()
+        self.assertEqual(failures, [])
+        self.assertEqual(required, {"query_database", "search_knowledge"})
+        self.assertEqual([v["tool"] for v in evidence.values()],
+                         ["query_database", "search_knowledge"])
+        for call in client.call_tool.await_args_list:
+            self.assertEqual(call.args[1]["original_question"], q)
+        self.assertNotIn("denominator", client.call_tool.await_args_list[0].args[1]["question"])
+        self.assertEqual(client.call_tool.await_args_list[1].args[1]["limit"], 3)
+
+    async def test_ranking_calls_three_tools_without_planning(self):
+        q = live.CASES["mixed-risk-thresholds"]["question"]
+        client = fake_client(result({"risk_class": "HIGH_RISK", "records": []}),
+                             result({"risk_class": "MODERATE_RISK", "records": []}),
+                             result(KNOWLEDGE_FIXTURE))
+        with patch.object(agent, "call_ollama") as planner, \
+             patch.object(agent, "parse_tool_call", side_effect=fake_parse):
+            evidence, failures, required = await agent.collect_evidence(
+                client, q, [], self.tools, self.schemas)
+        planner.assert_not_called()
+        self.assertEqual(client.call_tool.await_count, 3)
+        self.assertEqual([v["tool"] for v in evidence.values()],
+                         ["get_top_sellers", "get_top_sellers", "search_knowledge"])
+        self.assertEqual(failures, [])
+        self.assertEqual(required, {"get_top_sellers", "search_knowledge"})
+
+    async def test_direct_scope_rejection_is_failure_not_evidence(self):
+        q = live.CASES["sql-canceled-count"]["question"]
+        client = fake_client(result({"status": "scope_rejected", "reason": "Fixture rejection"}))
+        with patch.object(agent, "call_ollama") as planner, \
+             patch.object(agent, "parse_tool_call", side_effect=fake_parse):
+            evidence, failures, required = await agent.collect_evidence(
+                client, q, [], self.tools, self.schemas)
+        planner.assert_not_called()
+        self.assertEqual(evidence, {})
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(failures[0]["status"], "scope_rejected")
+
+    async def test_missing_evidence_after_direct_plan_uses_existing_model_fallback(self):
+        q = live.CASES["mixed-eligible-share"]["question"]
+        client = fake_client(result(dict(SQL_FIXTURE, status="executed")),
+                             result({"passages": []}),
+                             result(KNOWLEDGE_FIXTURE))
+        fallback = {"tool_calls": [
+            tool_call("search_knowledge", {"query": "Fixture alternative", "limit": 3})
+        ]}
+        with patch.object(agent, "call_ollama", return_value=fallback) as planner, \
+             patch.object(agent, "parse_tool_call", side_effect=fake_parse):
+            evidence, failures, required = await agent.collect_evidence(
+                client, q, [], self.tools, self.schemas)
+        planner.assert_called_once()
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(required, {"query_database", "search_knowledge"})
+        self.assertEqual(len(evidence), 2)
+        self.assertEqual(client.call_tool.await_count, 3)
+
+    async def test_ambiguous_request_still_calls_real_planning_path(self):
+        client = fake_client()
+        with patch.object(agent, "call_ollama",
+                          return_value={"content": "NOT_ENOUGH_EVIDENCE"}) as planner:
+            evidence, failures, required = await agent.collect_evidence(
+                client, MIXED, [], self.tools, self.schemas)
+        self.assertEqual(planner.call_count, agent.MAX_ROUNDS)
+        client.call_tool.assert_not_awaited()
+        self.assertEqual(evidence, {})
+        self.assertEqual(required, REQUIRED_MIXED)
+
+
 def main():
     print("=" * 60)
     print("OLIST MCP AGENT EVALUATION")
-    print("Version 0.2.3 - Deterministic Regression Tests")
-    print("Target: MCP agent V0.9.3.3")
+    print("Version 0.2.6 - Deterministic Routing, Regression and Cache Tests")
+    print("Target: MCP agent V0.9.4 / server V0.3.4")
     print("All model and external data calls are simulated.")
     print("=" * 60)
     started = time.monotonic()
@@ -882,7 +1452,9 @@ def main():
         (server, "generate_sql_plan"), (server, "execute_sql_query"),
         (server, "build_schema_catalogue"), (server, "load_knowledge"),
         (server, "build_semantic_index"), (server, "advanced_search"),
-        (server, "retrieve_passages"),
+        (server, "retrieve_passages"), (server, "get_cached_index"),
+        (cache.requests, "Session"),
+        (rewrite, "request_reformulation"),
     ]
     runner = unittest.TextTestRunner(stream=sys.stdout, verbosity=2)
     with ExitStack() as stack:

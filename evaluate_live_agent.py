@@ -1,4 +1,4 @@
-"""Selective live MCP agent evaluation (agent V0.9.3).
+"""Selective live MCP agent evaluation (agent V0.9.4).
 V0.1 baseline remains in Git; V0.2 adds refusal and fallback checks.
 
 Default: python evaluate_live_agent.py
@@ -19,6 +19,7 @@ import io
 import re
 import sys
 import time
+from unittest.mock import patch
 from contextlib import redirect_stdout
 from decimal import Decimal, InvalidOperation
 
@@ -313,21 +314,27 @@ async def run_case(client, tools, schemas, case_id):
     question = CASES[case_id]["question"]
     print("\n" + "-" * 60, flush=True)
     print(f"CASE: {case_id}\nQuestion: {question}", flush=True)
-    print("Collecting real model-generated evidence... (may take several minutes)",
+    print("Collecting real tool evidence... (may take several minutes)",
           flush=True)
     started = time.monotonic()
     try:
-        with redirect_stdout(io.StringIO()):
+        with redirect_stdout(io.StringIO()), patch.object(
+            agent, "call_ollama", wraps=agent.call_ollama
+        ) as host_planner:
             evidence, failures, required = await agent.collect_evidence(
                 client, question, [], tools, schemas)
         collection_time = time.monotonic() - started
         print(f"Evidence collected in {collection_time:.2f} seconds.", flush=True)
+        print(f"Host planning LLM calls: {host_planner.call_count}")
         print_evidence_summary(evidence, failures)
         print("Generating/validating final answer...", flush=True)
         generation_start = time.monotonic()
-        with redirect_stdout(io.StringIO()):
+        with redirect_stdout(io.StringIO()), patch.object(
+            agent, "call_ollama", wraps=agent.call_ollama
+        ) as host_answer:
             answer = await agent.generate_answer(question, [], evidence, failures, required)
         answer_time = time.monotonic() - generation_start
+        print(f"Host answer-synthesis LLM calls: {host_answer.call_count}")
         checks = evaluate(case_id, evidence, failures, required, answer)
 
         print("\nFinal answer for manual review:")
@@ -352,9 +359,10 @@ async def run_evaluation(selected):
     started = time.monotonic()
     print("=" * 60)
     print("OLIST LIVE MCP AGENT EVALUATION")
-    print("Version 0.2 - Selected Live Cases")
+    print("Version 0.3 - Selected Live Cases and Host Model Call Counts")
     print("Actual local model and read-only evidence tools.")
     print("Independent case histories; no automatic retries.")
+    print("Host model call counts exclude server-side SQL generation, rewriting and embeddings.")
     print("=" * 60, flush=True)
     parameters = agent.StdioServerParameters(
         command=sys.executable, args=[str(agent.SERVER_PATH)])

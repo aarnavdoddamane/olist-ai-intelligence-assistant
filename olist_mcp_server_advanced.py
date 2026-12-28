@@ -1,4 +1,4 @@
-"""Local MCP server V0.3.3: restricted analytics, advanced retrieval and Text-to-SQL.
+"""Local MCP server V0.3.4: restricted analytics, advanced retrieval and Text-to-SQL.
 
 Run through a local stdio client. The earlier four-tool server remains unchanged.
 No unrestricted SQL, filesystem access or write tools are exposed.
@@ -25,6 +25,7 @@ from ask_olist_agent_advanced import advanced_search
 from database_schema import check_database_safety
 from knowledge_retrieval import load_knowledge, retrieve_passages
 from semantic_retrieval import build_semantic_index
+from embedding_cache import get_cached_index
 from sql_query_engine import execute_sql_query
 from text_to_sql import MAX_QUESTION_LENGTH, build_schema_catalogue, generate_sql_plan
 
@@ -40,6 +41,7 @@ for function in (get_order_summary, get_seller_summary, get_top_sellers):
 advanced_lock = threading.RLock()
 knowledge = None
 semantic_index = None
+semantic_identity = None
 schema_catalogue = None
 
 
@@ -255,7 +257,7 @@ def search_knowledge(
     Results are documentary evidence, not automatically verified answers.
     Provide a focused query and a limit of 1 to 3 passages.
     """
-    global knowledge, semantic_index
+    global knowledge, semantic_index, semantic_identity
 
     focus = query.strip()
     original = (original_question or query).strip()
@@ -263,15 +265,17 @@ def search_knowledge(
         raise ValueError("Knowledge questions cannot be blank.")
 
     with advanced_lock, redirect_stdout(sys.stderr):
-        if knowledge is None:
-            knowledge = load_knowledge(report=True)
+        # Reload the small validated catalogue on every document request.
+        # Both memory and disk vectors must match the current corpus and model.
+        knowledge = load_knowledge(report=knowledge is None)
+        index_cache_status = "not_available"
 
         try:
-            if semantic_index is None:
-                print("[MCP KNOWLEDGE INDEX] Building local embeddings.")
-                semantic_index = build_semantic_index(
-                    passages=knowledge, report=True
-                )
+            semantic_index, semantic_identity, index_cache_status = get_cached_index(
+                knowledge, previous_index=semantic_index,
+                previous_identity=semantic_identity,
+                builder=build_semantic_index, report=True,
+            )
 
             ranked = advanced_search(
                 original, focus, knowledge, semantic_index, {}
@@ -326,6 +330,7 @@ def search_knowledge(
         "query": focus,
         "requested_limit": limit,
         "retrieval_method": retrieval_method,
+        "embedding_index_status": index_cache_status,
         "returned_passages": len(passages),
         "passages": passages,
         "measure_links": returned_measure_links(passages),

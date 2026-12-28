@@ -1,5 +1,8 @@
-
+import hashlib
 import json
+import re
+import threading
+from collections import OrderedDict
 
 import requests
 
@@ -21,6 +24,102 @@ MODEL = "qwen3:4b-instruct-2507-q4_K_M"
 REQUEST_TIMEOUT = 300
 
 RETRIEVAL_LIMIT = 3
+
+# Only successful, exact-input rewrites are retained in process memory.
+# No user queries, answers or retrieval results are written to disk.
+MODEL_LIST_URL = "http://127.0.0.1:11434/api/tags"
+MODEL_CHECK_TIMEOUT = 5
+REFORMULATION_CACHE_LIMIT = 64
+_reformulation_cache = OrderedDict()
+_cache_lock = threading.RLock()
+
+
+def get_reformulation_model_digest(model):
+    """Check the exact local model tag without running model inference."""
+    try:
+        with requests.Session() as session:
+            session.trust_env = False
+            response = session.get(
+                MODEL_LIST_URL, timeout=MODEL_CHECK_TIMEOUT,
+                allow_redirects=False
+            )
+            response.raise_for_status()
+            payload = response.json()
+        models = payload.get("models") if isinstance(payload, dict) else None
+        if not isinstance(models, list):
+            return None
+        matches = [
+            entry for entry in models
+            if isinstance(entry, dict)
+            and model in (entry.get("name"), entry.get("model"))
+        ]
+        if len(matches) != 1:
+            return None
+        digest = matches[0].get("digest")
+        if not isinstance(digest, str):
+            return None
+        match = re.fullmatch(r"(?:sha256:)?([a-fA-F0-9]{64})", digest)
+        return match.group(1).lower() if match else None
+    except (requests.RequestException, OSError, TypeError, ValueError):
+        return None
+
+
+def clear_reformulation_cache():
+    """Clear only the temporary in-memory rewrite cache."""
+    with _cache_lock:
+        _reformulation_cache.clear()
+
+
+def reformulation_cache_key(payload, digest):
+    """Hash the complete effective request, including question and catalogue."""
+    encoded = json.dumps(
+        {"payload": payload, "model_digest": digest, "endpoint": OLLAMA_URL},
+        ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def validate_reformulated_query(query):
+    if not isinstance(query, str):
+        raise ValueError("The reformulated query is not text.")
+    query = " ".join(query.split())
+    if not query or len(query) > 250:
+        raise ValueError("The reformulated query failed validation.")
+    return query
+
+
+def cached_reformulation(payload):
+    """Reuse only an exact, validated successful rewrite for the current model.
+
+    The catalogue in the payload is the same catalogue the model sees.
+    Changed titles, prompt, parameters, original question or model invalidate
+    the key. Evidence is not cached; all retrieval/ranking runs as before.
+    """
+    model = payload["model"]
+    digest = get_reformulation_model_digest(model)
+    key = reformulation_cache_key(payload, digest) if digest else None
+
+    if key is not None:
+        with _cache_lock:
+            if key in _reformulation_cache:
+                result = _reformulation_cache.pop(key)
+                _reformulation_cache[key] = result
+                print("[REFORMULATION CACHE] memory_hit")
+                return result
+
+    # No failed requests, invalid responses or fallback queries are cached.
+    result = validate_reformulated_query(request_reformulation(payload))
+    # Avoid caching a generation if model identity changed during inference.
+    if key is not None and get_reformulation_model_digest(model) == digest:
+        with _cache_lock:
+            _reformulation_cache[key] = result
+            _reformulation_cache.move_to_end(key)
+            while len(_reformulation_cache) > REFORMULATION_CACHE_LIMIT:
+                _reformulation_cache.popitem(last=False)
+        print("[REFORMULATION CACHE] generated_and_cached")
+    else:
+        print("[REFORMULATION CACHE] generated_uncached")
+    return result
 
 
 # Extract the available KPI names from the knowledge base
@@ -114,6 +213,11 @@ The query field must contain a short search phrase.
         }
     }
 
+    return cached_reformulation(payload)
+
+
+def request_reformulation(payload):
+    """Execute the original local Ollama request; validate before caching."""
     # Restrict the connection to the local Ollama server
     with requests.Session() as session:
 
@@ -140,23 +244,7 @@ The query field must contain a short search phrase.
             "Invalid reformulation response."
         )
 
-    query = reformulation.get("query")
-
-    if not isinstance(query, str):
-
-        raise ValueError(
-            "The reformulated query is not text."
-        )
-
-    query = " ".join(query.split())
-
-    if not query or len(query) > 250:
-
-        raise ValueError(
-            "The reformulated query failed validation."
-        )
-
-    return query
+    return reformulation.get("query")
 
 
 # Display search results without printing entire documents
@@ -194,7 +282,7 @@ def main():
 
     print("OLIST INTELLIGENT QUERY REFORMULATION")
 
-    print("Version 0.1 - LLM-Assisted Retrieval")
+    print("Version 0.2 - Cached LLM-Assisted Retrieval")
 
     print("=" * 60)
 

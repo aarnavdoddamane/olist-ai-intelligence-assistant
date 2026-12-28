@@ -1,4 +1,4 @@
-"""V0.9.3.3: structured-answer-capable local MCP orchestration of existing advanced RAG and Text-to-SQL.
+"""V0.9.4: conservative direct planning and structured-answer-capable local MCP orchestration of existing advanced RAG and Text-to-SQL.
 
 The V0.8 agent, V0.9 four-tool agent and original BI2 files remain unchanged.
 """
@@ -220,6 +220,135 @@ def log_evidence(label, name, data):
         print(json.dumps(data, indent=2, ensure_ascii=False))
 
 
+def direct_evidence_plan(question, history, required, schemas):
+    """Plan narrow self-contained evidence requests without an LLM.
+
+    This is a conservative routing grammar, not question-to-answer caching.
+    All calls still pass through the same discovered-schema parser, context
+    controls, budgets, MCP server and evidence/citation validation. Unknown
+    forms and requests with prior conversational context use model planning.
+    """
+    if (history or not isinstance(question, str)
+            or not question.strip() or len(question) > MAX_QUESTION_LENGTH
+            or set(schemas) != APPROVED_TOOLS or not required):
+        return None
+
+    clauses = factual_clauses(question)
+    if not clauses:
+        return None
+
+    def tool(name, arguments):
+        return {"function": {"name": name, "arguments": arguments}}
+
+    def sql_clause(clause):
+        return (
+            requested_status_count(clause) is not None
+            and re.match(r"^using (?:only )?(?:the )?(?:sqlite(?: database)?|sql|database)\b",
+                         clause, re.I) is not None
+        )
+
+    def reference_clause(clause):
+        # Only an explicitly documentary lookup of a named measure.
+        text = normalized_words(clause)
+        match = re.fullmatch(
+            r"(?:please )?(?:explain|describe|what is|identify|report|state|show(?: me)?|"
+            r"give(?: me)?|tell me|provide) (?:the )?(denominator|numerator) "
+            r"(?:of|for|used in|used for) (?:the )?([a-z0-9 ]+?) "
+            r"(?:according to|as defined in) (?:the )?(?:kpi dictionary|documentation)"
+            r"(?: including (?:the )?(?:number|count) of [a-z0-9 ]+ in (?:that|the) "
+            r"(?:denominator|numerator))?", text
+        )
+        return bool(match and relation_clause_matches(clause, match[2], match[1]))
+
+    planned = None
+    if required == {"query_database"}:
+        # Keep the entire original question (including a harmless formatting
+        # suffix). No SQL is synthesized in the host.
+        if (sql_clause(clauses[0]) and (
+                len(clauses) == 1 or
+                len(clauses) == 2 and normalized_words(clauses[1]) == "return the count")):
+            planned = [tool("query_database", {"question": question})]
+
+    elif required in ({"search_knowledge"}, {"query_database", "search_knowledge"}):
+        # Match every substantive clause. A status + documentary ratio lookup
+        # is deliberately split into SQL and documentary scopes.
+        if len(clauses) == len(required):
+            proposed = []
+            for clause in clauses:
+                if sql_clause(clause):
+                    proposed.append(tool("query_database", {"question": clause}))
+                elif reference_clause(clause):
+                    proposed.append(tool("search_knowledge", {"query": clause, "limit": 3}))
+                else:
+                    break
+            if len(proposed) == len(clauses):
+                planned = proposed
+
+        if planned is None and required == {"search_knowledge"}:
+            # Explicit unfiltered baseline request with at most one tightly
+            # scoped interpretation. The document selector/renderer must
+            # still establish an exact measure and documented limitation.
+            baseline = re.fullmatch(
+                r"according to (?:the )?(?:kpi dictionary|documentation) "
+                r"(?:what is|state|report|give(?: me)?|show(?: me)?) (?:the )?"
+                r"(?:exact )?verified unfiltered (?:(?:baseline|value) (?:of|for) "
+                r"(?:the )?)?([a-z0-9 ]+)",
+                normalized_words(clauses[0])
+            )
+            if (baseline and 2 <= len(baseline[1].split()) <= 14
+                    and not re.search(r"\b(?:and|or|versus|compare|then|also)\b", baseline[1])
+                    and (len(clauses) == 1 or len(clauses) == 2 and re.fullmatch(
+                        r"(?:explain|state|clarify) whether (?:it|this measure) "
+                        r"(?:represents|is equivalent to|can be interpreted as) "
+                        r"[a-z0-9 ]+", normalized_words(clauses[1])
+                    ))):
+                # Search original documentation scope; do not strip currency
+                # or change the user's requested interpretation.
+                planned = [tool("search_knowledge", {"query": question, "limit": 3})]
+
+    elif required == {"get_top_sellers", "search_knowledge"} and len(clauses) == 2:
+        # Same narrow two-group count-only request accepted by the structured
+        # renderer. The class tokens are tool arguments, never factual values.
+        rank = re.fullmatch(
+            r"for (high risk|moderate risk|low risk) and "
+            r"(high risk|moderate risk|low risk) sellers show (?:me )?the top "
+            r"([a-z0-9]+) sellers? in each group by eligible (?:order|association) "
+            r"count report the count and risk class not seller ids",
+            normalized_words(clauses[0])
+        )
+        thresholds = re.fullmatch(
+            r"(?:explain|describe|state|report) (?:the )?(?:documented )?"
+            r"(?:classification|risk) thresholds for (?:both|each|all|these) risk "
+            r"(?:groups|classes)", normalized_words(clauses[1])
+        )
+        if rank and thresholds and rank[1] != rank[2]:
+            words = "one two three four five six seven eight nine ten".split()
+            token = rank[3]
+            limit = words.index(token) + 1 if token in words else (
+                int(token) if token.isascii() and token.isdigit() and len(token) <= 2 else 0
+            )
+            if 1 <= limit <= 10:
+                groups = [rank[1], rank[2]]
+                planned = [
+                    tool("get_top_sellers", {"risk_class": group.replace(" ", "_").upper(),
+                                             "limit": limit}) for group in groups
+                ]
+                planned.append(tool("search_knowledge", {
+                    "query": "Documented classification thresholds for "
+                    + " and ".join(group.replace(" ", "-") for group in groups)
+                    + " sellers", "limit": 3,
+                }))
+
+    # Require exact agreement with independently computed tool categories,
+    # and keep every call inside the existing policy budgets.
+    if (not planned or len(planned) > MAX_TOOL_CALLS
+            or {call["function"]["name"] for call in planned} != required
+            or sum(call["function"]["name"] == "query_database"
+                   for call in planned) > MAX_SQL_CALLS):
+        return None
+    return planned
+
+
 async def collect_evidence(client, question, history, tools, schemas):
     evidence = {}
     failures = []
@@ -241,9 +370,14 @@ async def collect_evidence(client, question, history, tools, schemas):
 
     print(f"[REQUIRED TOOLS] {', '.join(sorted(required)) or 'Model-selected'}")
 
+    direct_calls = direct_evidence_plan(question, history, required, schemas)
     for round_number in range(1, MAX_ROUNDS + 1):
-        print(f"\n[PLANNING ROUND {round_number}]")
-        message = await asyncio.to_thread(call_ollama, messages, tools)
+        if round_number == 1 and direct_calls:
+            print("\n[DIRECT PLAN] Recognized explicit evidence scope; no planning LLM call.")
+            message = {"role": "assistant", "content": "", "tool_calls": direct_calls}
+        else:
+            print(f"\n[PLANNING ROUND {round_number}]")
+            message = await asyncio.to_thread(call_ollama, messages, tools)
         messages.append(message)
         calls = message.get("tool_calls", []) or []
         if not isinstance(calls, list):
@@ -1038,7 +1172,7 @@ async def generate_answer(question, history, evidence, failures, required):
 async def main():
     print("=" * 60)
     print("OLIST AI INTELLIGENCE ASSISTANT")
-    print("Version 0.9.3.3 - Extended Structured Evidence Composition")
+    print("Version 0.9.4 - Direct Evidence Planning and Intelligent Caching")
     print("=" * 60)
     parameters = StdioServerParameters(
         command=sys.executable, args=[str(SERVER_PATH)]

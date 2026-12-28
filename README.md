@@ -1,14 +1,14 @@
 # Olist AI Intelligence Assistant
 
-**Current application:** Version 0.9.3.3 - Extended Structured Evidence Composition
+**Current application:** Version 0.9.4 - Direct Evidence Planning and Intelligent Caching
 
-**Retrieval engines:** Keyword retrieval V0.5; semantic retrieval V0.1; experimental hybrid retrieval V0.1
+**Retrieval engines:** Keyword retrieval V0.5; semantic retrieval V0.1; experimental hybrid retrieval V0.1; reformulation V0.2 with process-local LRU; persistent embedding cache format V1
 
 **SQL components:** Read-only schema inspector V0.1; restricted SQL engine V0.1; Text-to-SQL V0.1.1
 
-**MCP integration:** Local four-tool baseline (V0.9); advanced five-tool server V0.3.3 with the V0.9.3.3 agent; Python MCP SDK 2.4.1 (observed local environment)
+**MCP integration:** Local four-tool baseline (V0.9); advanced five-tool server V0.3.4 with the V0.9.4 agent; Python MCP SDK 2.4.1 (observed local environment)
 
-**Evaluation:** V0.2.3 deterministic regression (63/63 passed); V0.1 actual-reference evidence (12/12 passed during reliability work); V0.2 selective live evaluation. All five benchmark cases have a passing latest observed result across successive versions, including both targeted V0.9.3.3 live cases. This is not a full five-case rerun of V0.9.3.3 or an overall accuracy estimate.
+**Evaluation:** V0.2.6 deterministic regression (111/111 passed); V0.1 actual-reference evidence (12/12 previously passed during reliability work); V0.3 selective live evaluation (2/2 targeted V0.9.4 cases passed). Retrieval benchmark V0.3: 0.257 s observed exact-repeat search with both caches hit, not end-to-end agent latency. All five live cases have passing latest observed outcomes across successive versions, not a full five-case V0.9.4 rerun or an overall accuracy estimate.
 
 **Development status:** Local, read-only learning prototype
 
@@ -61,6 +61,7 @@ verified analytical results and receive management recommendations.
 - Combine executed database results with documented KPI definitions.
 - Expose existing analytical capabilities through a standard local MCP client/server interface.
 - Separate compound business requests and validate targeted SQL scope requirements.
+- Measure local retrieval latency, safely reuse document embeddings and successful exact-input query rewrites, and avoid unnecessary host planning calls.
 - Reduce unsupported AI-generated conclusions.
 - Establish a foundation for enterprise AI applications.
 
@@ -199,12 +200,15 @@ external embedding service is required.
 The current implementation does not require a paid external
 AI API or a cloud-hosted language model.
 
-## System Architecture (Version 0.9.3.3)
+## System Architecture (Version 0.9.4)
 
 ```mermaid
 flowchart TD
-    U[Business question] --> A[Local Qwen planning and evidence routing]
-    A --> C[MCP client]
+    U[Business question] --> A{Recognized direct evidence plan?}
+    A -->|Yes| P[Deterministic tool selection]
+    A -->|No| LLM[Local Qwen planning]
+    P --> C[MCP client]
+    LLM --> C
     C <-->|Local stdio| M[Advanced MCP server]
     M --> O[Order summary]
     M --> S[Seller summary and ranking]
@@ -213,6 +217,8 @@ flowchart TD
     O --> D[(Read-only SQLite reference)]
     S --> F[Processed seller CSV]
     R --> K[KPI dictionary and setup documentation]
+    R --> X[Validated persistent and memory embedding index]
+    R --> W[Exact-input memory rewrite cache]
     Q --> V[Targeted scope validation and restricted execution]
     V --> D
     C --> E[Current-turn evidence register]
@@ -247,9 +253,12 @@ a model to plan calls. The advanced agent exposes five approved tools:
 The advanced MCP host preserves the original user question but passes
 a focused SQL subquestion to the SQL planner for mixed requests.
 Required evidence categories are evaluated per separable request
-clause. The model still proposes tools and arguments dynamically;
-routing and validation are deterministic safeguards, not hardcoded
-question-to-answer mappings. The server rejects unrequested
+clause. Narrow, recognized self-contained requests with empty
+history can use a deterministic first-round plan. The model
+otherwise proposes tools and arguments dynamically and can
+continue planning when required evidence is missing. Routing
+and validation are safeguards, not hardcoded question-to-answer
+mappings. The server rejects unrequested
 timestamp references for recognized delivered-status-only count and
 ranking questions, allowing at most one scope repair. Explicit
 calendar-date delivery calculations retain the existing Text-to-SQL
@@ -259,8 +268,10 @@ The advanced agent uses up to three planning rounds, four distinct
 tool calls and two database-tool calls per question (the SQL scope
 repair can require another model generation inside a database-tool
 call). It retains two recent conversation turns and limits each
-question to 500 characters. The semantic index is built lazily on
-the first advanced document search. Evidence labels such as E1 and E2
+question to 500 characters. The advanced MCP index is obtained
+lazily on the first document search from a validated disk cache
+or fresh build; subsequent searches revalidate current identity
+and may use memory. Query rewrites use an exact-input LRU cache. Evidence labels such as E1 and E2
 identify MCP tool results; each retrieved document can also be
 identified by its filename and record/line location. Citation
 validation checks label existence, exact referenced locations where
@@ -448,6 +459,8 @@ olist-ai-intelligence-assistant/
 |-- evaluate_search_methods.py
 |-- hybrid_retrieval.py
 |-- query_reformulation.py
+|-- embedding_cache.py
+|-- benchmark_performance.py
 |-- ask_olist_agent_advanced.py
 |-- database_schema.py
 |-- sql_query_engine.py
@@ -484,7 +497,9 @@ olist-ai-intelligence-assistant/
 | semantic_retrieval.py | Builds an in-memory local embedding index and ranks passages by cosine similarity |
 | evaluate_search_methods.py | Compares keyword and semantic retrieval on 11 answerable questions plus two unsupported diagnostics |
 | hybrid_retrieval.py | Implements experimental RRF and a three-method retrieval comparison |
-| query_reformulation.py | Uses the local LLM and dynamic KPI catalogue to reformulate search queries |
+| query_reformulation.py | V0.2 local query rewriting with dynamic KPI catalogue and bounded exact-input memory LRU |
+| embedding_cache.py | Validated optional persistent JSON document-vector index, identity checks and memory reuse |
+| benchmark_performance.py | V0.3 isolated retrieval-stage timing, cache status, rewrite-call counting and evidence comparison |
 | ask_olist_agent_advanced.py | Implements V0.7.1 advanced multi-tool RAG using earlier agent utilities and the new retrieval modules |
 | database_schema.py | Discovers relational schema metadata from the read-only reference database |
 | sql_query_engine.py | Enforces approved tables, columns, SQL operations, functions and query resource limits |
@@ -493,11 +508,11 @@ olist-ai-intelligence-assistant/
 | olist_mcp_server.py | Local four-tool MCP server using existing read-only analytics and lexical retrieval |
 | olist_mcp_client.py | Independent MCP discovery, invocation and argument-validation smoke tests |
 | ask_olist_agent_mcp.py | V0.9 model-driven four-tool MCP agent |
-| olist_mcp_server_advanced.py | V0.3.3 five-tool MCP server with advanced RAG, named KPI and dependency coverage, schema capability checks, focused Text-to-SQL and scoped validation |
-| ask_olist_agent_mcp_advanced.py | V0.9.3.3 orchestration, per-clause routing, bounded tool calls, citation checks, structured factual composition and explicitly marked partial-evidence fallback |
-| evaluate_mcp_agent.py | V0.2.3 deterministic regression suite for the V0.9.3.3 MCP agent using controlled fixtures and mocks |
+| olist_mcp_server_advanced.py | V0.3.4 five-tool MCP server with persistent embedding reuse, current catalogue validation, named KPI dependencies, schema capability checks, focused Text-to-SQL and scoped validation |
+| ask_olist_agent_mcp_advanced.py | V0.9.4 orchestration, conservative direct first-round planning, per-clause routing, bounded tool calls, citation checks, structured factual composition and explicitly marked partial-evidence fallback |
+| evaluate_mcp_agent.py | V0.2.6 deterministic regression suite (111 tests) for routing, cache handling, evidence composition and earlier reliability safeguards using controlled fixtures and mocks |
 | evaluate_reference_evidence.py | V0.1 checks actual read-only SQLite values, seller exports, KPI definitions and selected keyword retrieval |
-| evaluate_live_agent.py | V0.2 selectable live evaluation with stricter evidence coverage, citation and unsupported-data checks; actual MCP, Ollama and authorized reference data |
+| evaluate_live_agent.py | V0.3 selectable live evaluation with evidence, citation and unsupported-data checks, plus host planning and synthesis call counts; actual MCP, Ollama and authorized reference data |
 | requirements.txt | Records Python dependencies |
 | .gitignore | Excludes unnecessary and sensitive local files from Git tracking |
 | README.md | Documents the project |
@@ -1011,7 +1026,7 @@ the live evaluator.
 | V0.9.3.2 | Structured composition for a validated distinct status count and/or named measure reference | 54/54 |
 | V0.9.3.3 | Extended structured composition for documented risk rankings and named unfiltered KPI baselines/limitations | 63/63 |
 
-The latest deterministic suite (V0.2.3) passed all 63 methods on
+The Day 9 deterministic suite (V0.2.3) passed all 63 methods on
 the local Windows environment in 0.338 seconds (reported elapsed
 time). The actual reference suite was rerun during V0.9.3
 development: 12/12 methods passed in 2.045 seconds. Reference
@@ -1045,7 +1060,7 @@ route applies, the existing grounded model synthesis and citation
 checks remain in use. Rejected synthesis can display clearly
 marked partial evidence, but is not counted as a complete answer.
 
-#### Latest observed live outcomes across iterations
+#### Observed live outcomes at the Day 9 checkpoint
 
 | Case | Latest passing version observed | Result | Qualification |
 |---|---|---|---|
@@ -1080,6 +1095,137 @@ Planning and evidence collection still took 72.92 and 47.91 seconds,
 respectively. Further performance work should target those stages
 with measured cache invalidation and routing/reformulation
 improvements, rather than weakening verification.
+
+### Performance optimization and intelligent caching (Day 10)
+
+Measured the actual local reference-corpus retrieval path before
+changing it. The benchmark uses the same original payment-baseline
+question, focused query and three-passage budget. It does not start
+the MCP host planner, run SQL or generate an answer.
+
+| Benchmark stage | First search (s) | Repeat / cache hit (s) | Qualification |
+|---|---:|---:|---|
+| V0.1 baseline (same process) | 35.276 | 2.990 | Fresh document index vs. existing in-memory index; 91.52% observed reduction |
+| V0.2 persistent index (separate processes) | 37.461 | 3.423 | New saved index vs. disk hit after restart; 90.86% observed reduction |
+| V0.3 embedding and rewrite caching (same process) | 19.477 | 0.257 | Disk index hit + first rewrite vs. both memory caches hit; 98.68% observed reduction |
+
+The original index build took 19.161 s and reformulation took
+15.897 s (together over 99% of that first search). In the V0.2
+build-versus-restart run, document-index construction decreased
+from 20.339 s to zero; disk validation took 0.067 s on the hit.
+In the V0.3 same-process repeat, actual rewrite requests decreased
+from one (18.226 s) to zero. Semantic retrieval still ran three
+times, keyword retrieval once, and document selection once. All
+three paired measurements returned KPI records 17, 34 and 19 in
+that order; the two same-process benchmark versions additionally
+reported identical ordered evidence and dependency metadata.
+These are observed test runs, not controlled latency distributions.
+Ollama warm-up, model residency, other workload and cache state
+differ between runs. They do not measure end-to-end agent accuracy
+or imply every question can be answered in 0.257 s.
+
+#### Persistent document embedding cache
+
+- Advanced server V0.3.4 reloads the small validated reference
+  catalogue for each search. The optional JSON index stores
+  numeric document vectors and validation metadata, not raw
+  passages, questions, seller records, SQL or answers.
+- Cache file: `~/.olist_ai_cache/semantic_index_v1.json` (outside
+  the repository; Windows uses the current user's home directory).
+  It is created automatically on a successful fresh build. Keep
+  derived embeddings private; do not redistribute the cache.
+- Validate a fingerprint of the ordered parsed corpus, embedding
+  implementation and exact installed model identity/digest, index
+  format version and embedding dimensions. Check vector count,
+  shape, finite numeric values, normalization and checksum.
+- Rebuild on missing, stale or corrupt cache; use validated
+  process-memory reuse when possible. Missing model identity
+  disables reuse. Writes are size-bounded and atomic; if storage
+  fails, fresh embeddings can still support retrieval. The checksum
+  detects accidental corruption, not a malicious cache rewrite.
+  Model identity checks do not make concurrent model replacement
+  safe. Source text and references always come from current
+  validated passages, never the serialized index.
+- Logs distinguish `rebuilt_and_saved`, `disk_hit`,
+  `memory_hit`, `rebuilt_not_saved` and `uncached`. Advanced
+  retrieval retains the explicitly marked keyword fallback.
+
+#### Exact-input query reformulation cache
+
+Query reformulation V0.2 retains up to 64 successful validated
+rewrites in a process-local least-recently-used (LRU) cache.
+The key hashes the complete effective model request (including
+original question, catalogue titles, prompts and options), local
+endpoint and installed model digest. Unavailable identity or a
+model change during inference prevents retaining that rewrite.
+Failed/invalid model responses and fallback phrases are not cached.
+Nothing from this rewrite cache is written to disk; process
+restart clears it. Modified catalogue titles or actual prompt
+configuration invalidate the key. A change to document text that
+does not change catalogue titles does not change the rewrite
+prompt; all document evidence is separately refreshed and the
+embedding cache checks the full corpus. This is exact-input reuse,
+not semantic approximation, and does not establish that the
+model-generated search phrase preserves meaning. Retrieval and
+evidence allocation still run for each request.
+
+#### Deterministic first-round evidence routing (host V0.9.4)
+
+For narrowly recognized, self-contained requests with empty
+conversation history and the complete discovered allowlist,
+choose tool arguments deterministically instead of requesting
+host LLM planning. Supported forms include explicit SQLite
+distinct-status counts, explicitly documented measure-reference
+lookups (including a supported mixed SQL/document request),
+unfiltered documentary baseline requests with limited
+interpretation, and a narrow two-risk-group count-only ranking
+plus documented thresholds. The complete request must match
+the supported grammar and required tool categories. Other
+requests, including those with prior history, use the normal
+model planner. Missing required evidence can trigger further
+bounded model planning.
+
+The direct plan uses the same discovered-schema parser, original
+question handling, call limits, current-turn evidence register,
+read-only SQL engine and citation/answer validation. It does not
+cache answers or supply hardcoded KPI results. Server-side
+Text-to-SQL generation and a first-time rewrite can still call
+the local LLM. No database or reference input is modified.
+
+#### Local regression and selected live results
+
+| Stage | Deterministic tests passed |
+|---|---:|
+| Day 9 structured composition (V0.2.3 suite) | 63/63 |
+| Persistent embeddings (V0.2.4) | 82/82 |
+| Reformulation LRU (V0.2.5) | 98/98 |
+| Direct routing (V0.2.6) | 111/111 |
+
+The final local 111-test run reported 0 failures, 0 errors and
+0 skips (0.742 s reported elapsed). Cache tests use synthetic
+vectors, temporary files and mocked model calls. The actual
+reference evidence suite previously passed 12/12 during Day 9;
+this is distinct from the current deterministic and live checks.
+
+| V0.9.4 live case | Collection (s) | Answer (s) | Wall (s) | Host planning calls | Host synthesis calls | Result |
+|---|---:|---:|---:|---:|---:|---:|
+| mixed-eligible-share | 62.20 | 0.01 | 62.21 | 0 | 0 | PASS (9/9 checks) |
+| mixed-risk-thresholds | 4.96 | 0.00 | 4.96 | 0 | 0 | PASS (11/11 checks) |
+
+Both tests used actual local MCP tools and authorized reference
+inputs, ran sequentially in one connection with independent
+case histories, and returned all requested evidence and citations.
+Total elapsed including startup: 68.58 s. The ranking case's prior
+passing V0.9.3.3 run took 72.93 s; the observed 4.96 s is about
+93.2% lower, not an isolated causal measurement of the routing
+change. The mixed SQL/document case still required 62.21 s,
+illustrating that host-call elimination does not remove
+server-side inference. Host counts exclude SQL generation,
+reformulation and embedding requests. The remaining three
+live cases have only earlier passing results at this checkpoint;
+a complete latest-release rerun and additional unseen-question
+semantic validation remain open.
+
 
 ## Example Business Questions
 
@@ -1328,7 +1474,7 @@ to be started as an interactive assistant.
 python ask_olist_agent_mcp.py
 ```
 
-### Run the Latest Structured Evidence MCP Agent (Version 0.9.3.3)
+### Run the Latest Optimized MCP Agent (Version 0.9.4)
 
 ```powershell
 python ask_olist_agent_mcp_advanced.py
@@ -1336,8 +1482,10 @@ python ask_olist_agent_mcp_advanced.py
 
 The advanced client starts its server automatically using the active
 Python interpreter. Expect five discovered tools, READ ONLY database
-access, and a message that the advanced RAG index is built during
-the first document search. The reference seller CSV, KPI dictionary,
+access, and a lazy advanced RAG index. The first document search
+validates and reuses an existing cache or builds fresh vectors.
+The startup banner describes lazy initialization; cache-hit
+status is determined only when document search is invoked. The reference seller CSV, KPI dictionary,
 setup documentation, SQLite database and both Ollama models must be
 available locally. Read the generated SQL, tool output and source
 register before relying on an answer. Type `exit` to close the
@@ -1392,9 +1540,28 @@ python evaluate_mcp_agent.py
 Uses the existing project environment and simulated tool/model
 responses; no live Ollama call, MCP connection or reference-data
 read is required by these checks. The output distinguishes passed
-test methods, failures, errors and skipped tests. The V0.2.3 suite
-contains 63 deterministic test methods, including synthetic values
-and alternate measure/group names for the structured renderers.
+test methods, failures, errors and skipped tests. The V0.2.6 suite
+contains 111 deterministic test methods, including synthetic values,
+cache validity and invalidation, and conservative direct routing.
+
+### Benchmark Retrieval Performance
+
+```powershell
+python benchmark_performance.py --runs 1
+python benchmark_performance.py --runs 1
+python benchmark_performance.py --runs 2
+```
+
+The first two separate process invocations show disk caching
+when the authorized sources and models are unchanged. The final
+command performs a repeat inside one process and reports actual
+LLM rewrite requests. Existing cache state and model warm-up
+affect the observations; the script does not forcibly clear
+model or cache state. If the persistent cache already exists,
+the first invocation may also report a disk hit. A process
+restart clears the memory-only rewrite cache. The pipeline
+has no SQL execution or full-agent model planning/synthesis.
+No new package is required for these optimizations.
 
 ### Verify Actual Reference Evidence
 
@@ -1419,6 +1586,7 @@ python evaluate_live_agent.py --case mixed-eligible-share
 python evaluate_live_agent.py --case unsupported-profit
 python evaluate_live_agent.py --case mixed-risk-thresholds
 python evaluate_live_agent.py --case mixed-risk-thresholds --case document-payment
+python evaluate_live_agent.py --case mixed-eligible-share --case mixed-risk-thresholds
 ```
 
 Repeat the case flag to run selected cases in one connection.
@@ -1428,6 +1596,9 @@ only the SQL canceled-count case. The optional `--all` runs all
 five cases sequentially, reusing one local MCP connection and
 starting each case with an empty history. It can take several
 minutes on the tested hardware; run only selected cases as needed.
+V0.3 reports host planning and answer-synthesis model calls
+separately; these counts do not include server-side SQL plan,
+rewrite or embedding inference.
 The evaluator returns a nonzero exit code for failed/error cases;
 inspect final answer quality manually even if automated checks pass.
 The script does not persist raw evaluation answers or logs. Ordinary
@@ -1458,7 +1629,9 @@ Safety measures include:
 - Instructions to treat retrieved text as evidence, not commands.
 - Exclusion rules for datasets, databases and virtual environments.
 - Local AI inference through Ollama.
-- In-memory document embeddings and turn-local retrieval caches without external AI APIs.
+- Validated optional local persistent document-vector cache outside the repository; current source text is always reloaded.
+- Bounded process-memory exact-input reformulation caching and turn-local retrieval caches without external AI APIs.
+- Conservative direct planning uses the same approved MCP tool-call and evidence controls. Do not commit the local cache or raw model output.
 - Original-question preservation alongside model-proposed search terms.
 - Read-only SQLite connections to the validated reference database.
 - SQLite authorizer restrictions on tables, columns, functions and operations.
@@ -1606,9 +1779,19 @@ should not be committed. Check staged changes before publishing.
   defined check; both recorded 0.00 s answer-stage time at displayed
   precision. The full five-case latest-version rerun remains open.
 
+### Version 0.9.4 - Performance Optimization and Intelligent Caching (Day 10)
+
+- Added measured isolated retrieval-stage benchmarking, persistent validated
+  document vectors and bounded in-memory exact-input rewrite caching.
+- Implemented conservative deterministic first-round routing with the
+  existing model fallback and current evidence/citation safeguards.
+- Expanded the local deterministic suite from 63 to 111 passing tests.
+- Two targeted live mixed cases passed, both with zero host planning
+  and answer-synthesis model calls. Full latest-version rerun remains open.
+
 ## Current Development Status
 
-Version 0.9.3.3 - Local MCP-enabled learning prototype integrating restricted Text-to-SQL, seller analytics, advanced retrieval, citation validation and narrow structured evidence composition. The reliability milestone has passed its 63 deterministic tests and both targeted live checks; broader live testing, performance optimization and application UI remain open.
+Version 0.9.4 - Local MCP-enabled learning prototype integrating restricted Text-to-SQL, seller analytics, advanced retrieval, citation validation, narrow structured evidence composition, persistent document embedding reuse, bounded exact-input reformulation caching and conservative direct planning. The local milestone passed 111 deterministic checks and two selected live checks; broader live and semantic validation, comprehensive performance evaluation and the application UI remain open.
 
 | Capability | Status |
 |---|---|
@@ -1630,14 +1813,14 @@ Version 0.9.3.3 - Local MCP-enabled learning prototype integrating restricted Te
 | Document structure validation | Implemented |
 | Evidence-reference validation | Implemented (structural checks) |
 | Automated retrieval regression tests | Implemented (8/8 defined cases passed) |
-| End-to-end answer and tool evaluation | 63/63 deterministic; 12/12 actual reference during V0.9.3; both targeted V0.9.3.3 live cases pass; five latest observed passes across versions, not a single full rerun |
+| End-to-end answer and tool evaluation | 111/111 deterministic; 12/12 actual reference previously during V0.9.3; 2/2 targeted V0.9.4 live cases pass; five latest observed passes across versions, not a single full rerun |
 | Structured evidence composition | Implemented for selected factual requests; model fallback for other wording/interpretation |
 | Vector embeddings and semantic retrieval | Implemented (49 passages indexed) |
 | Comparative retrieval evaluation | Implemented (11 answerable cases; semantic complete evidence@3: 10/11) |
 | Hybrid retrieval (RRF) | Implemented and evaluated; experimental, not default |
 | Model-assisted query reformulation | Implemented with original-question preservation |
 | Documented measure-dependency retrieval | Exact named measures and explicit dependencies prioritized; multi-topic coverage remains bounded |
-| Performance optimization | Partial; lazy index, SQL fast path and narrow deterministic composition; persistent caching and controlled latency benchmarks planned |
+| Performance optimization | Implemented validated persistent index, memory LRU rewrite cache, measured isolated retrieval and conservative direct routing; comprehensive controlled end-to-end measurement pending |
 | Model Context Protocol integration | Implemented locally; four-tool client six checks passed, five-tool advanced agent live mixed regression passed |
 | Graphical user interface | Planned |
 | Business workflow automation | Planned |
@@ -1654,11 +1837,12 @@ Version 0.9.3.3 - Local MCP-enabled learning prototype integrating restricted Te
 - Routing requirements cover selected question patterns, not every possible business intent.
 - A valid citation does not guarantee that the cited passage supports every claim. Day 8 exposed incorrect accounting wording and rejected synthesis despite correct evidence. V0.9.3.3 resolves the tested payment and ranking wording using narrow structured paths, not general factual entailment validation.
 - Recognized unavailable company financial metrics receive a schema-backed explanation without executing proxy SQL; coverage for other unsupported requests is not exhaustive.
-- The eight-case retrieval regression suite, 11-case comparative retrieval benchmark, 63 deterministic and 12 actual-reference test methods, and five selected live cases are development tests, not statistically representative evaluations of AI answer quality. Synthetic checks, reference correctness and live answer quality measure different layers.
+- The eight-case retrieval regression suite, 11-case comparative retrieval benchmark, 111 deterministic and 12 actual-reference test methods, and five selected live cases are development tests, not statistically representative evaluations of AI answer quality. Synthetic checks, reference correctness and live answer quality measure different layers.
 - Semantic search can return unrelated results for unsupported questions; high similarity is not evidence of answerability.
 - Model-assisted query reformulation can drift, and the fixed evidence budget can omit sources needed for compound questions.
 - Fixed passage budgets and restricted structured-request grammar can still miss evidence or route paraphrases to normal LLM synthesis. The latest targeted risk test includes the shared minimum and both bands; other questions require independent evaluation.
-- Earlier advanced agents build embeddings at startup; V0.8 and the advanced MCP server build them on first document search and reuse them in memory. Model calls remain slow on the observed hardware; comprehensive end-to-end performance benchmarking is pending.
+- Earlier advanced agents retain their lazy or process-local index behavior; the latest MCP server uses validated persistent or memory embeddings on document search. Exact-input rewrite reuse is process-local and cannot speed every unseen question. Model calls (especially SQL generation and first-time rewrites) can remain slow on the observed CPU; comprehensive controlled end-to-end performance benchmarking is pending.
+- Direct planning is restricted to narrow self-contained request grammars with empty prior history; other requests retain model planning. Cache identity/checksum validation does not establish answer correctness or protect against an adversarial local cache editor.
 - The copied documentation can contain historical limitations or unverified live Power BI results; it must not be interpreted as a current production-system status.
 - The local model can have latency and context limitations. Some code-editor warnings remain unreviewed.
 - Conversation memory is temporary.
@@ -1686,10 +1870,12 @@ SQLite results from BI2 measure definitions.
 
 ### Retrieval and Performance Refinement
 
-Improve evidence allocation for compound questions, assess unseen
-question paraphrases, explore conditional reformulation and index
-caching, and benchmark end-to-end speed without sacrificing
-answer quality.
+Build on the implemented validated persistent embedding index,
+exact-input rewrite cache and conservative direct routing. Assess
+unseen paraphrases and compound questions, benchmark controlled
+end-to-end latency across consistent warm/cold conditions, and
+consider additional safe inference reductions without weakening
+evidence quality or business scope validation.
 
 ### Advanced AI Agents
 
@@ -1703,7 +1889,7 @@ all five cases together before the final release, add unseen
 paraphrases and compound questions, broaden semantic and claim-level
 review, and stress-test missing or ambiguous evidence. Continue
 separating safe abstention, evidence coverage, answer completeness
-and business semantics. Retain the 63 deterministic and 12 actual
+and business semantics. Retain the 111 deterministic and 12 actual
 reference test methods and extend them when features change.
 
 ### Model Context Protocol (MCP)
@@ -1753,6 +1939,7 @@ The learning approach emphasises:
 - Separating deterministic regression testing, reference evidence validation, live LLM evaluation and manual business-semantic review
 - Discovering and invoking allowlisted capabilities through a local MCP client/server interface
 - Separating protocol success from analytical correctness and grounded-answer quality
+- Measuring latency by stage, implementing cache invalidation and LRU reuse, and distinguishing host routing from server inference
 - Applying responsible AI development practices
 - Documenting progress through version control
 - Understanding the limitations of AI-generated information
